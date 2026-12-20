@@ -1,0 +1,46 @@
+package ai.skyfold.core
+
+/** Screen rectangle in pixels. */
+data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val centerX: Int get() = (left + right) / 2
+    val centerY: Int get() = (top + bottom) / 2
+    val area: Int get() = maxOf(0, right - left) * maxOf(0, bottom - top)
+    fun contains(x: Float, y: Float): Boolean = x >= left && x <= right && y >= top && y <= bottom
+}
+
+/** A flattened accessibility node: what the fast path reads instead of a screenshot. */
+data class ScreenNode(
+    val text: String?,
+    val description: String?,
+    val viewId: String?,
+    val className: String?,
+    val bounds: Bounds,
+    val clickable: Boolean,
+    val editable: Boolean,
+    val scrollable: Boolean,
+) {
+    /** Text a person would read for this node. */
+    val label: String get() = listOfNotNull(text, description).joinToString(" ").trim()
+}
+
+/** All on-screen text joined, used by the safety check. */
+fun List<ScreenNode>.allText(): String = joinToString("\n") { it.label }.trim()
+
+/** Finds the on-screen node a spoken target ("search", "the second result") most likely means. */
+object NodeMatcher {
+    fun find(target: String, nodes: List<ScreenNode>): ScreenNode? {
+        val q = Text.normalize(target)
+        if (q.isEmpty()) return null
+        val candidates = nodes.filter { it.label.isNotBlank() && it.bounds.area > 0 }
+        val scored = candidates.mapNotNull { node ->
+            val s = Text.matchScore(q, Text.normalize(node.label))
+            if (s <= 0.0) null else node to s + if (node.clickable) 0.05 else 0.0
+        }
+        val best = scored.maxByOrNull { it.second } ?: return null
+        return if (best.second >= 0.6) best.first else null
+    }
+
+    /** First text field on screen, preferring one that is focused-looking (top-most). */
+    fun firstEditable(nodes: List<ScreenNode>): ScreenNode? =
+        nodes.filter { it.editable && it.bounds.area > 0 }.minByOrNull { it.bounds.top }
+}

@@ -1,0 +1,215 @@
+package ai.skyfold.app
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.Display
+import android.view.accessibility.AccessibilityNodeInfo
+import ai.skyfold.core.Bounds
+import ai.skyfold.core.InstalledApp
+import ai.skyfold.core.ScreenNode
+import ai.skyfold.core.ScrollDirection
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
+
+/** A screenshot ready for the model, plus the real screen size it maps back to. */
+class Screenshot(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
+
+/** Everything SkyFold does to the phone goes through here, via the accessibility service. */
+class PhoneControl(private val service: AccessibilityService) {
+
+    @Volatile var lastEventAt: Long = 0L
+    private var appCache: List<InstalledApp>? = null
+
+    // ---- Reading the screen ----
+
+    /** Flattens the active window's accessibility tree. Cheap: no pixels involved. */
+    fun nodes(): List<ScreenNode> = snapshot().map { it.first }
+
+    private fun snapshot(): List<Pair<ScreenNode, AccessibilityNodeInfo>> {
+        val out = ArrayList<Pair<ScreenNode, AccessibilityNodeInfo>>(256)
+        val roots = service.windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+        val rect = Rect()
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 60 || out.size > 2000) return
+            if (n.isVisibleToUser) {
+                n.getBoundsInScreen(rect)
+                out += ScreenNode(
+                    text = n.text?.toString(),
+                    description = n.contentDescription?.toString(),
+                    viewId = n.viewIdResourceName,
+                    className = n.className?.toString(),
+                    bounds = Bounds(rect.left, rect.top, rect.right, rect.bottom),
+                    clickable = n.isClickable,
+                    editable = n.isEditable,
+                    scrollable = n.isScrollable,
+                ) to n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        roots.forEach { walk(it, 0) }
+        return out
+    }
+
+    /** Label of the smallest labelled node under a pixel, for the safety check. */
+    fun labelAt(x: Float, y: Float): String? =
+        nodes().filter { it.bounds.contains(x, y) && it.label.isNotBlank() }
+            .minByOrNull { it.bounds.area }?.label
+
+    fun screenSize(): Pair<Int, Int> {
+        val r = Rect()
+        service.rootInActiveWindow?.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) return r.width() to r.height()
+        val dm = service.resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    /**
+     * Screenshot scaled to [maxSide] on its long edge. Sico-GUI uses 0-1000 coordinates,
+     * so a smaller image costs far fewer vision tokens and still maps back exactly.
+     */
+    suspend fun screenshot(maxSide: Int = 896, quality: Int = 80): Screenshot =
+        suspendCancellableCoroutine { cont ->
+            service.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                service.mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        if (hw == null) {
+                            result.hardwareBuffer.close()
+                            cont.resumeWith(Result.failure(IllegalStateException("screenshot buffer was empty")))
+                            return
+                        }
+                        val w = hw.width
+                        val h = hw.height
+                        val scale = minOf(1f, maxSide.toFloat() / maxOf(w, h))
+                        val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                        hw.recycle()
+                        result.hardwareBuffer.close()
+                        val small = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(soft, (w * scale).toInt(), (h * scale).toInt(), true)
+                                .also { soft.recycle() }
+                        } else soft
+                        val bytes = ByteArrayOutputStream().use { os ->
+                            small.compress(Bitmap.CompressFormat.JPEG, quality, os)
+                            os.toByteArray()
+                        }
+                        small.recycle()
+                        cont.resume(Screenshot(bytes, w, h))
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        cont.resumeWith(Result.failure(IllegalStateException("screenshot failed ($errorCode)")))
+                    }
+                },
+            )
+        }
+
+    /** Waits until the screen stops changing (or [maxMs] passes). Faster than a fixed sleep. */
+    suspend fun waitForIdle(quietMs: Long = 250, maxMs: Long = 2500) {
+        val start = SystemClock.uptimeMillis()
+        delay(80)
+        while (SystemClock.uptimeMillis() - start < maxMs) {
+            if (SystemClock.uptimeMillis() - lastEventAt >= quietMs) return
+            delay(50)
+        }
+    }
+
+    // ---- Acting ----
+
+    suspend fun tap(x: Float, y: Float) = gesture(stroke(x, y, x, y, 0, 40))
+
+    suspend fun doubleTap(x: Float, y: Float) =
+        gesture(stroke(x, y, x, y, 0, 40), stroke(x, y, x, y, 140, 40))
+
+    suspend fun longPress(x: Float, y: Float) = gesture(stroke(x, y, x, y, 0, 800))
+
+    suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float) = gesture(stroke(x1, y1, x2, y2, 0, 500))
+
+    /** Same mapping as Microsoft's harness: content moves opposite to the finger. */
+    suspend fun scroll(direction: ScrollDirection) {
+        val (w, h) = screenSize()
+        val cx = w / 2f
+        val cy = h / 2f
+        val unit = w / 10f
+        val (dx, dy) = when (direction) {
+            ScrollDirection.DOWN -> 0f to -4f
+            ScrollDirection.UP -> 0f to 4f
+            ScrollDirection.LEFT -> -2f to 0f
+            ScrollDirection.RIGHT -> 2f to 0f
+        }
+        gesture(stroke(cx, cy, cx + dx * unit, cy + dy * unit, 0, 350))
+    }
+
+    fun back() = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+
+    fun home() = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+
+    /** Types into the focused field, or the top-most text field if nothing has focus. */
+    fun inputText(text: String): Boolean {
+        val field = focusedField() ?: return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun focusedFieldLabel(): String? = focusedField()?.let {
+        listOfNotNull(it.hintText?.toString(), it.contentDescription?.toString(), it.viewIdResourceName)
+            .joinToString(" ").ifBlank { null }
+    }
+
+    private fun focusedField(): AccessibilityNodeInfo? =
+        service.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+            ?: snapshot().filter { it.second.isEditable }.minByOrNull { it.first.bounds.top }?.second
+
+    fun pressEnter(): Boolean =
+        focusedField()?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) ?: false
+
+    fun installedApps(): List<InstalledApp> {
+        appCache?.let { return it }
+        val pm = service.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(intent, 0)
+            .map { InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+            .distinctBy { it.packageName }
+        appCache = apps
+        return apps
+    }
+
+    fun launch(packageName: String): Boolean {
+        val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        service.startActivity(intent)
+        return true
+    }
+
+    fun invalidateAppCache() { appCache = null }
+
+    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, start: Long, duration: Long) =
+        GestureDescription.StrokeDescription(
+            Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, start, duration,
+        )
+
+    private suspend fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val g = GestureDescription.Builder().apply { strokes.forEach { addStroke(it) } }.build()
+            val ok = service.dispatchGesture(
+                g,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(d: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+                    override fun onCancelled(d: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+                },
+                null,
+            )
+            if (!ok && cont.isActive) cont.resume(false)
+        }
+}

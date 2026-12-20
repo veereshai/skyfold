@@ -1,0 +1,141 @@
+package ai.skyfold.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ActionParserTest {
+    @Test fun parsesHarnessExample() {
+        val out = """<think>Tony's email is visible.</think>
+            <summary>Open Tony's email.</summary>
+            <tool_call>{"action_type":"click","coordinate":[500,411]}</tool_call>"""
+        val step = ActionParser.parse(out)
+        assertEquals("Open Tony's email.", step.summary)
+        assertEquals(Action.Click(NormPoint(500.0, 411.0)), step.action)
+    }
+
+    @Test fun ignoresToolCallInsideThinking() {
+        val out = "I could <tool_call>{\"action_type\":\"wait\"}</tool_call></think>" +
+            "<summary></summary><tool_call>{\"action_type\":\"navigate_back\"}</tool_call>"
+        assertEquals(Action.NavigateBack, ActionParser.parse(out).action)
+    }
+
+    @Test fun parsesEveryActionType() {
+        fun a(json: String) = ActionParser.parse("<tool_call>$json</tool_call>").action
+        assertIs<Action.DoubleTap>(a("""{"action_type":"double_tap","coordinate":[1,2]}"""))
+        assertIs<Action.LongPress>(a("""{"action_type":"long_press","coordinate":[1,2]}"""))
+        assertEquals(
+            Action.Drag(NormPoint(200.0, 300.0), NormPoint(800.0, 700.0)),
+            a("""{"action_type":"drag","start_coordinate":[200,300],"end_coordinate":[800,700]}"""),
+        )
+        assertEquals(Action.InputText("Hello"), a("""{"action_type":"input_text","text":"Hello"}"""))
+        assertEquals(Action.Answer("25"), a("""{"action_type":"answer","text":"25"}"""))
+        assertEquals(Action.Scroll(ScrollDirection.UP), a("""{"action_type":"scroll","direction":"up"}"""))
+        assertEquals(Action.Status(true), a("""{"action_type":"status","goal_status":"complete"}"""))
+        assertEquals(Action.Status(false), a("""{"action_type":"status","goal_status":"infeasible"}"""))
+        assertEquals(Action.NavigateHome, a("""{"action_type":"navigate_home"}"""))
+        assertEquals(Action.Wait, a("""{"action_type":"wait"}"""))
+        assertEquals(Action.KeyboardEnter, a("""{"action_type":"keyboard_enter"}"""))
+    }
+
+    @Test fun rejectsBadOutput() {
+        assertFailsWith<ActionParseException> { ActionParser.parse("no call here") }
+        assertFailsWith<ActionParseException> { ActionParser.parse("<tool_call>{\"action_type\":\"fly\"}</tool_call>") }
+        assertFailsWith<ActionParseException> { ActionParser.parse("<tool_call>not json</tool_call>") }
+    }
+
+    @Test fun scalesCoordinates() {
+        assertEquals(Pair(1080f, 1170f), NormPoint(500.0, 500.0).toPixels(2160, 2340))
+        assertEquals(Pair(2160f, 0f), NormPoint(1200.0, -5.0).toPixels(2160, 2340))
+    }
+}
+
+class PromptsTest {
+    @Test fun systemPromptMatchesHarnessTemplate() {
+        val expected = javaClass.getResource("/system_prompt.txt")!!.readText()
+        assertEquals(expected, Prompts.SYSTEM)
+    }
+
+    @Test fun userPromptMatchesHarnessLayout() {
+        assertEquals("Task:\nTASK\n\nHistory:\n1. a\n2. b", Prompts.user("TASK", listOf("a", "b")))
+        assertEquals("Task:\nTASK\n\nHistory:", Prompts.user("TASK", emptyList()))
+    }
+}
+
+class CommandRouterTest {
+    @Test fun routesSimpleCommandsWithoutTheModel() {
+        assertEquals(Route.Stop, CommandRouter.route("Stop!"))
+        assertEquals(Route.Stop, CommandRouter.route("cancel that"))
+        assertEquals(Route.Back, CommandRouter.route("go back"))
+        assertEquals(Route.Home, CommandRouter.route("Go home."))
+        assertEquals(Route.Scroll(ScrollDirection.UP), CommandRouter.route("scroll up"))
+        assertEquals(Route.Scroll(ScrollDirection.DOWN), CommandRouter.route("scroll"))
+        assertEquals(Route.OpenApp("google maps", null), CommandRouter.route("Open Google Maps"))
+        assertEquals(Route.Tap("search"), CommandRouter.route("tap on the search"))
+        assertEquals(Route.Type("Hello, world!"), CommandRouter.route("type Hello, world!"))
+        assertEquals(Route.Search("cheap ramen"), CommandRouter.route("search for cheap ramen"))
+    }
+
+    @Test fun opensThenHandsTheRestToTheModel() {
+        val r = CommandRouter.route("open Uber Eats and find the cheapest ramen")
+        assertEquals(Route.OpenApp("uber eats", "open Uber Eats and find the cheapest ramen"), r)
+    }
+
+    @Test fun sendsQuestionsToTheModel() {
+        val r = CommandRouter.route("what's the cheapest ramen on this menu?")
+        assertEquals(Route.Model("what's the cheapest ramen on this menu"), r)
+    }
+}
+
+class MatcherTest {
+    private val apps = listOf(
+        InstalledApp("WhatsApp", "com.whatsapp"),
+        InstalledApp("Maps", "com.google.android.apps.maps"),
+        InstalledApp("Camera", "com.sec.android.app.camera"),
+        InstalledApp("Gallery", "com.sec.android.gallery3d"),
+        InstalledApp("Google Photos", "com.google.android.apps.photos"),
+    )
+
+    @Test fun matchesAppNames() {
+        assertEquals("com.whatsapp", AppMatcher.best("whats app", apps)?.packageName)
+        assertEquals("com.sec.android.app.camera", AppMatcher.best("the camera", apps)?.packageName)
+        assertEquals("com.google.android.apps.photos", AppMatcher.best("photos", apps)?.packageName)
+        assertNull(AppMatcher.best("spotify", apps))
+    }
+
+    private fun node(text: String, clickable: Boolean = true, editable: Boolean = false, top: Int = 0) =
+        ScreenNode(text, null, null, null, Bounds(0, top, 100, top + 50), clickable, editable, false)
+
+    @Test fun findsNodesBySpokenLabel() {
+        val nodes = listOf(node("Search"), node("Settings"), node("Sign in"))
+        assertEquals("Settings", NodeMatcher.find("settings", nodes)?.text)
+        assertEquals("Sign in", NodeMatcher.find("sign in", nodes)?.text)
+        assertNull(NodeMatcher.find("checkout", nodes))
+        val fields = listOf(node("To", editable = true, top = 400), node("Search", editable = true, top = 100))
+        assertEquals("Search", NodeMatcher.firstEditable(fields)?.text)
+    }
+}
+
+class SafetyPolicyTest {
+    @Test fun blocksPayments() {
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Place order", ""))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Pay now", ""))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Next", "Card number\nCVV"))
+        assertIs<Verdict.Block>(SafetyPolicy.checkType("Password", ""))
+    }
+
+    @Test fun confirmsSends() {
+        assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Send", "Message"))
+        assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Delete", ""))
+    }
+
+    @Test fun allowsOrdinaryTaps() {
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Menu", "Ramen Shop\nMenu\nPhotos"))
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Payments info", ""))
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap(null, "Home"))
+        assertTrue(SafetyPolicy.checkType("Search", "") == Verdict.Allow)
+    }
+}

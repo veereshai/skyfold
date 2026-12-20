@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SkyFold</string>
+    <string name="service_label">SkyFold voice control</string>
+    <string name="service_description">Lets SkyFold read the screen and tap, type and scroll for you when you speak a command. Everything runs on this phone. It never makes payments, and it asks before sending anything.</string>
+</resources>
