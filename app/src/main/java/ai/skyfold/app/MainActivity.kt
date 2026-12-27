@@ -54,7 +54,7 @@ class MainActivity : Activity() {
         }
         col.addView(url)
         val thinking = CheckBox(this).apply {
-            text = "Let the model think before acting (slower, more reliable)"
+            text = "Let the model think before acting (much slower on the phone, sometimes more accurate)"
             isChecked = settings.thinking
             setOnCheckedChangeListener { _, on -> settings.thinking = on }
         }

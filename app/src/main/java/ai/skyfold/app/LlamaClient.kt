@@ -26,7 +26,25 @@ import java.net.URL
  */
 class LlamaClient(private val baseUrl: () -> String) {
 
-    class Reply(val text: String, val promptTokens: Int?, val cachedTokens: Int?, val ms: Long, val finishReason: String?)
+    class Reply(
+        val text: String,
+        val promptTokens: Int?,
+        val cachedTokens: Int?,
+        val ms: Long,
+        val finishReason: String?,
+        /** Prompt processing time (includes encoding the screenshot). */
+        val promptMs: Double?,
+        val generatedTokens: Int?,
+        val generateMs: Double?,
+    ) {
+        /** One line saying where the time went, for the activity log. */
+        fun timing(): String {
+            fun f(d: Double?) = d?.let { "%.0f".format(it) } ?: "?"
+            val tps = if (generatedTokens != null && generateMs != null && generateMs > 0) "%.1f".format(generatedTokens * 1000 / generateMs) else "?"
+            return "total ${ms}ms | prompt ${promptTokens ?: "?"} tok (${cachedTokens ?: 0} cached) ${f(promptMs)}ms | " +
+                "generate ${generatedTokens ?: "?"} tok ${f(generateMs)}ms ($tps tok/s) | finish=$finishReason"
+        }
+    }
 
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
@@ -41,7 +59,7 @@ class LlamaClient(private val baseUrl: () -> String) {
         jpeg: ByteArray?,
         slot: Int,
         thinking: Boolean,
-        maxTokens: Int = 4096,
+        maxTokens: Int = if (thinking) 4096 else 384,
     ): Reply = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             putJsonArray("messages") {
@@ -77,12 +95,16 @@ class LlamaClient(private val baseUrl: () -> String) {
         val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val usage = root["usage"] as? JsonObject
         val timings = root["timings"] as? JsonObject
+        fun num(o: JsonObject?, k: String) = o?.get(k)?.jsonPrimitive?.contentOrNull
         Reply(
             text = content,
-            promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
-            cachedTokens = timings?.get("cache_n")?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
+            promptTokens = num(usage, "prompt_tokens")?.toIntOrNull(),
+            cachedTokens = num(timings, "cache_n")?.toIntOrNull(),
             ms = (System.nanoTime() - t0) / 1_000_000,
             finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull,
+            promptMs = num(timings, "prompt_ms")?.toDoubleOrNull(),
+            generatedTokens = num(timings, "predicted_n")?.toIntOrNull(),
+            generateMs = num(timings, "predicted_ms")?.toDoubleOrNull(),
         )
     }
 

@@ -170,12 +170,12 @@ class Agent(
         var parseFailures = 0
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
-            val shot = phone.screenshot()
+            val shot = phone.screenshot(maxSide = settings.screenshotSize)
             val prompt = Prompts.user(task, history)
             // Thinking is trained in, but it can run past the token budget and lose the tool call.
             // If that happens, ask again for this step with thinking off.
             val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking && parseFailures == 0)
-            note("step $step: ${reply.ms} ms, prompt=${reply.promptTokens} cached=${reply.cachedTokens} finish=${reply.finishReason}")
+            note("step $step: ${reply.timing()}")
             val parsed = try {
                 ActionParser.parse(reply.text)
             } catch (e: ActionParseException) {

@@ -8,3 +8,4 @@ models/
 llama.cpp/
 pkg-android/
 captures/
+.bench-venv/

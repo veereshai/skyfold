@@ -51,6 +51,15 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
    turn on *SkyFold voice control* in Accessibility settings, allow the microphone, and tap *Check model server*.
 6. Tap the floating blue mic and speak.
 
+## Speed
+
+`scripts/bench.sh "Open the first restaurant"` times one model step on the phone with whatever is on screen:
+image and prompt time, generation time and tokens per second, with thinking off and on, at two screenshot sizes.
+`scripts/bench.sh --devices …` repeats it with the image encoder on the default device, the NPU (`HTP0`) and the GPU.
+The app's *Recent activity* list shows the same breakdown for every real step.
+
+Thinking is off by default: on the phone a thinking step can produce over 1,000 tokens.
+
 ## Testing
 
 ```
