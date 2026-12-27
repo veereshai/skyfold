@@ -39,19 +39,39 @@ class Agent(
     val status: StateFlow<String> = _status
     val busy: Boolean get() = job?.isActive == true
 
+    /** Recent events, newest last, shown on the setup screen so errors can be traced. */
+    private val log = ArrayDeque<String>()
+    fun recentLog(): List<String> = synchronized(log) { log.toList() }
+    private fun note(line: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        Log.i(TAG, line)
+        synchronized(log) {
+            log.addLast("$t  $line")
+            while (log.size > 40) log.removeFirst()
+        }
+    }
+
     /** Tap the mic: listen for one command, then run it. */
     fun listenAndRun() {
         if (busy) { stop(); return }
         job = scope.launch {
             _status.value = "Listening…"
-            val heard = speech.listen()
-            if (heard.isNullOrBlank()) { _status.value = "Didn't catch that"; return@launch }
+            note("mic tapped, listening")
+            val heard = speech.listen()?.trim()
+            // Very short results are usually background noise picked up after an accidental tap.
+            if (heard.isNullOrBlank() || heard.length < 3) {
+                note("heard nothing usable: '${heard.orEmpty()}'")
+                _status.value = "Didn't catch that"
+                return@launch
+            }
+            note("heard: '$heard'")
             execute(heard)
         }
     }
 
     /** Run a typed or spoken command. */
     fun run(command: String) {
+        note("typed: '$command'")
         job?.cancel()
         job = scope.launch { execute(command) }
     }
@@ -82,7 +102,9 @@ class Agent(
         val t0 = System.currentTimeMillis()
         _status.value = "“$command”"
         try {
-            when (val r = CommandRouter.route(command)) {
+            val route = CommandRouter.route(command)
+            note("route: $route")
+            when (val r = route) {
                 Route.Stop -> stop()
                 Route.Back -> phone.back()
                 Route.Home -> phone.home()
@@ -93,13 +115,18 @@ class Agent(
                 is Route.Search -> search(r.query, command)
                 is Route.Model -> runModel(r.task)
             }
-            if (_status.value.startsWith("“")) _status.value = "Done in ${System.currentTimeMillis() - t0} ms"
+            val ms = System.currentTimeMillis() - t0
+            note("finished in $ms ms")
+            if (_status.value.startsWith("“")) _status.value = "Done in $ms ms"
         } catch (e: CancellationException) {
+            note("cancelled")
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "command failed", e)
-            _status.value = "Error: ${e.message}"
-            speaker.say("Something went wrong.")
+            Log.e(TAG, "command failed: '$command'", e)
+            val reason = explain(e)
+            note("ERROR on '$command': $reason (${e::class.simpleName}: ${e.message})")
+            _status.value = reason
+            speaker.say(reason)
         }
     }
 
@@ -109,10 +136,9 @@ class Agent(
         val app = AppMatcher.best(r.appName, phone.installedApps())
         if (app == null || !phone.launch(app.packageName)) { runModel(command); return }
         _status.value = "Opened ${app.label}"
-        if (r.followUp != null) {
-            phone.waitForIdle(maxMs = 3000)
-            runModel(r.followUp)
-        }
+        val followUp = r.followUp ?: return
+        phone.waitForIdle(maxMs = 3000)
+        runModel(followUp)
     }
 
     private suspend fun tap(target: String, command: String) {
@@ -145,14 +171,19 @@ class Agent(
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
             val shot = phone.screenshot()
-            val reply = llama.chat(Prompts.SYSTEM, Prompts.user(task, history), shot.jpeg, SLOT_AGENT, settings.thinking)
-            Log.i(TAG, "step $step: ${reply.ms} ms, prompt=${reply.promptTokens} cached=${reply.cachedTokens}")
+            val prompt = Prompts.user(task, history)
+            // Thinking is trained in, but it can run past the token budget and lose the tool call.
+            // If that happens, ask again for this step with thinking off.
+            val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking && parseFailures == 0)
+            note("step $step: ${reply.ms} ms, prompt=${reply.promptTokens} cached=${reply.cachedTokens} finish=${reply.finishReason}")
             val parsed = try {
                 ActionParser.parse(reply.text)
             } catch (e: ActionParseException) {
+                note("step $step: unusable output (${e.message}): ${reply.text.takeLast(200)}")
                 if (++parseFailures >= 2) throw e
                 continue
             }
+            note("step $step: ${parsed.action}")
             val action = parsed.action
             when (action) {
                 is Action.Answer -> { _status.value = action.text; speaker.say(action.text); return }
@@ -223,6 +254,16 @@ class Agent(
             if (!yes) { _status.value = "Cancelled"; speaker.say("Okay, cancelled.") }
             yes
         }
+    }
+
+    /** Turns an exception into a short spoken reason instead of a generic error. */
+    private fun explain(e: Exception): String = when {
+        e is java.net.ConnectException -> "I can't reach the model. Is the server running on the phone?"
+        e is java.net.SocketTimeoutException -> "The model took too long to answer."
+        e is ActionParseException -> "The model's answer didn't contain an action I could use."
+        e.message?.startsWith("screenshot") == true -> "I couldn't take a screenshot of this app."
+        e.message?.startsWith("model server returned") == true -> "The model server returned an error."
+        else -> "Something went wrong: ${e::class.simpleName}."
     }
 
     private fun describe(a: Action): String = when (a) {

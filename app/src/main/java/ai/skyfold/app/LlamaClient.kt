@@ -26,7 +26,7 @@ import java.net.URL
  */
 class LlamaClient(private val baseUrl: () -> String) {
 
-    class Reply(val text: String, val promptTokens: Int?, val cachedTokens: Int?, val ms: Long)
+    class Reply(val text: String, val promptTokens: Int?, val cachedTokens: Int?, val ms: Long, val finishReason: String?)
 
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
@@ -41,7 +41,7 @@ class LlamaClient(private val baseUrl: () -> String) {
         jpeg: ByteArray?,
         slot: Int,
         thinking: Boolean,
-        maxTokens: Int = 1024,
+        maxTokens: Int = 4096,
     ): Reply = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             putJsonArray("messages") {
@@ -72,7 +72,8 @@ class LlamaClient(private val baseUrl: () -> String) {
         val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
         if (code !in 200..299) throw IllegalStateException("model server returned $code: ${text.take(300)}")
         val root = Json.parseToJsonElement(text).jsonObject
-        val msg = root["choices"]!!.jsonArray[0].jsonObject["message"]!!.jsonObject
+        val choice = root["choices"]!!.jsonArray[0].jsonObject
+        val msg = choice["message"]!!.jsonObject
         val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val usage = root["usage"] as? JsonObject
         val timings = root["timings"] as? JsonObject
@@ -81,6 +82,7 @@ class LlamaClient(private val baseUrl: () -> String) {
             promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
             cachedTokens = timings?.get("cache_n")?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
             ms = (System.nanoTime() - t0) / 1_000_000,
+            finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull,
         )
     }
 

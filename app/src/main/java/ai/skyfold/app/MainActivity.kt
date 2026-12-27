@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private val scope: CoroutineScope = MainScope()
     private lateinit var settings: Settings
     private lateinit var state: TextView
+    private lateinit var activity: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +78,15 @@ class MainActivity : Activity() {
         })
         col.addView(button("Stop") { SkyFoldService.instance?.agent?.stop() })
 
+        col.addView(TextView(this).apply { text = "Recent activity"; textSize = 18f; setPadding(0, pad, 0, 0) })
+        col.addView(button("Refresh") { showActivity() })
+        activity = TextView(this).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+        }
+        col.addView(activity)
+
         setContentView(ScrollView(this).apply { addView(col) })
     }
 
@@ -85,6 +95,12 @@ class MainActivity : Activity() {
         val svc = SkyFoldService.instance != null
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         state.text = "Accessibility service: ${if (svc) "on" else "off"}\nMicrophone: ${if (mic) "allowed" else "not allowed"}"
+        showActivity()
+    }
+
+    private fun showActivity() {
+        val lines = SkyFoldService.instance?.agent?.recentLog().orEmpty()
+        activity.text = if (lines.isEmpty()) "Nothing yet." else lines.asReversed().joinToString("\n")
     }
 
     override fun onDestroy() {

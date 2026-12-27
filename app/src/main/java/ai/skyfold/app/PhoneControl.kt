@@ -76,6 +76,25 @@ class PhoneControl(private val service: AccessibilityService) {
      * so a smaller image costs far fewer vision tokens and still maps back exactly.
      */
     suspend fun screenshot(maxSide: Int = 896, quality: Int = 80): Screenshot =
+        try {
+            screenshotOnce(maxSide, quality)
+        } catch (e: ScreenshotException) {
+            // Android limits how often a service may take screenshots; wait and try once more.
+            if (e.code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw e
+            delay(400)
+            screenshotOnce(maxSide, quality)
+        }
+
+    class ScreenshotException(val code: Int) : IllegalStateException(
+        "screenshot failed (" + when (code) {
+            AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "this app blocks screenshots"
+            AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "too soon after the last one"
+            AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "no accessibility access"
+            else -> "code $code"
+        } + ")",
+    )
+
+    private suspend fun screenshotOnce(maxSide: Int, quality: Int): Screenshot =
         suspendCancellableCoroutine { cont ->
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -107,7 +126,7 @@ class PhoneControl(private val service: AccessibilityService) {
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        cont.resumeWith(Result.failure(IllegalStateException("screenshot failed ($errorCode)")))
+                        cont.resumeWith(Result.failure(ScreenshotException(errorCode)))
                     }
                 },
             )
