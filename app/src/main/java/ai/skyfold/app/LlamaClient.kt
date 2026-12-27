@@ -1,7 +1,11 @@
 package ai.skyfold.app
 
+import ai.skyfold.core.ModelGrammar
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -59,7 +64,7 @@ class LlamaClient(private val baseUrl: () -> String) {
         jpeg: ByteArray?,
         slot: Int,
         thinking: Boolean,
-        maxTokens: Int = if (thinking) 4096 else 384,
+        maxTokens: Int = 512,
     ): Reply = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             putJsonArray("messages") {
@@ -82,12 +87,24 @@ class LlamaClient(private val baseUrl: () -> String) {
             put("cache_prompt", true)
             put("id_slot", slot)
             putJsonObject("chat_template_kwargs") { put("enable_thinking", thinking) }
+            put("reasoning_format", "none") // give us exactly what the model wrote
+            put("grammar", ModelGrammar.forStep(thinking))
         }
         val t0 = System.nanoTime()
         val c = open("/v1/chat/completions", "POST")
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        // Blocking reads ignore cancellation, so hang up when "stop" cancels us. The server then
+        // drops the step too, instead of making the next command wait for it.
+        val hangUp = launch { try { awaitCancellation() } finally { c.disconnect() } }
+        val (code, text) = try {
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            code to (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        } catch (e: IOException) {
+            ensureActive() // stopped on purpose: report a cancellation, not a network error
+            throw e
+        } finally {
+            hangUp.cancel()
+        }
         if (code !in 200..299) throw IllegalStateException("model server returned $code: ${text.take(300)}")
         val root = Json.parseToJsonElement(text).jsonObject
         val choice = root["choices"]!!.jsonArray[0].jsonObject

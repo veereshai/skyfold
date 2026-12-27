@@ -1,5 +1,6 @@
 package ai.skyfold.app
 
+import android.os.SystemClock
 import android.util.Log
 import ai.skyfold.core.Action
 import ai.skyfold.core.ActionParseException
@@ -21,6 +22,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Runs one spoken command. Fast path first (accessibility tree only, no model);
@@ -86,16 +89,26 @@ class Agent(
 
     fun close() = scope.cancel()
 
-    /** Loads the system prompt into the model's cache so the first command is fast. */
+    /** Checks the model's eyesight up front, which also caches the system prompt for the first command. */
     fun warmUp() {
         scope.launch {
-            runCatching {
-                if (llama.health()) {
-                    llama.chat(Prompts.SYSTEM, Prompts.user("warm up", emptyList()), null, SLOT_AGENT, false, maxTokens = 1)
-                    Log.i(TAG, "prompt cache warmed")
-                }
+            try {
+                if (llama.health()) modelSeesTheScreen()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                note("warm-up failed: ${e.message}")
             }
         }
+    }
+
+    private val eyeTestLock = Mutex()
+    private var eyesOk = false
+
+    /** Runs [EyeTest] once per server run. The model may not act until it has passed. */
+    private suspend fun modelSeesTheScreen(): Boolean = eyeTestLock.withLock {
+        if (!eyesOk) eyesOk = EyeTest.passes(llama, SLOT_AGENT, settings.thinking, ::note)
+        eyesOk
     }
 
     private suspend fun execute(command: String) {
@@ -104,17 +117,7 @@ class Agent(
         try {
             val route = CommandRouter.route(command)
             note("route: $route")
-            when (val r = route) {
-                Route.Stop -> stop()
-                Route.Back -> phone.back()
-                Route.Home -> phone.home()
-                is Route.Scroll -> phone.scroll(r.direction)
-                is Route.OpenApp -> openApp(r, command)
-                is Route.Tap -> tap(r.target, command)
-                is Route.Type -> type(r.text, command)
-                is Route.Search -> search(r.query, command)
-                is Route.Model -> runModel(r.task)
-            }
+            runRoute(route, command)?.let { remember(command, it) }
             val ms = System.currentTimeMillis() - t0
             note("finished in $ms ms")
             if (_status.value.startsWith("“")) _status.value = "Done in $ms ms"
@@ -123,6 +126,7 @@ class Agent(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "command failed: '$command'", e)
+            if (e is java.io.IOException) eyesOk = false // the server may come back with other settings
             val reason = explain(e)
             note("ERROR on '$command': $reason (${e::class.simpleName}: ${e.message})")
             _status.value = reason
@@ -130,51 +134,102 @@ class Agent(
         }
     }
 
+    // ---- Follow-ups ----
+
+    private class Done(val at: Long, val line: String)
+    private val recent = ArrayDeque<Done>()
+
+    /** Keeps the last few finished commands, so "now find parking there" has something to refer to. */
+    private fun remember(command: String, outcome: String) {
+        recent.addLast(Done(SystemClock.elapsedRealtime(), "Already finished the earlier request \"$command\": $outcome"))
+        while (recent.size > 3) recent.removeFirst()
+    }
+
+    private fun recentContext(): List<String> {
+        val cutoff = SystemClock.elapsedRealtime() - FOLLOW_UP_WINDOW_MS
+        return recent.filter { it.at >= cutoff }.map { it.line }
+    }
+
     // ---- Fast path ----
 
-    private suspend fun openApp(r: Route.OpenApp, command: String) {
+    /** Runs a command. Returns a short description of what was done, or null if it wasn't finished. */
+    private suspend fun runRoute(route: Route, command: String): String? = when (route) {
+        Route.Stop -> { stop(); null }
+        Route.Back -> if (phone.back()) "Went back." else null
+        Route.Home -> if (phone.home()) "Went to the home screen." else null
+        is Route.Scroll -> { phone.scroll(route.direction); "Scrolled ${route.direction.name.lowercase()}." }
+        is Route.OpenApp -> openApp(route, command)
+        is Route.Navigate -> navigate(route, command)
+        is Route.Tap -> tap(route.target, command)
+        is Route.Type -> type(route.text, command)
+        is Route.Search -> search(route.query, command)
+        is Route.Model -> runModel(route.task)
+    }
+
+    private suspend fun openApp(r: Route.OpenApp, command: String): String? {
         val app = AppMatcher.best(r.appName, phone.installedApps())
-        if (app == null || !phone.launch(app.packageName)) { runModel(command); return }
+        if (app == null || !phone.launch(app.packageName)) return runModel(command)
         _status.value = "Opened ${app.label}"
-        val followUp = r.followUp ?: return
+        val opened = "Opened ${app.label}."
+        val rest = r.rest ?: return opened
         phone.waitForIdle(maxMs = 3000)
-        runModel(followUp)
+        val next = CommandRouter.route(rest)
+        note("then: $next")
+        return if (next is Route.Model) runModel(command, listOf(opened)) else runRoute(next, rest)
     }
 
-    private suspend fun tap(target: String, command: String) {
+    private suspend fun navigate(r: Route.Navigate, command: String): String? {
+        // "Navigate to Settings" means the app, not a town called Settings.
+        AppMatcher.exact(r.destination, phone.installedApps())?.let { app ->
+            if (phone.launch(app.packageName)) { _status.value = "Opened ${app.label}"; return "Opened ${app.label}." }
+        }
+        if (!phone.navigate(r.destination, r.start)) return runModel(command)
+        _status.value = if (r.start) "Navigating to ${r.destination}" else "Directions to ${r.destination}"
+        return "Showed the route to ${r.destination} in Maps."
+    }
+
+    private suspend fun tap(target: String, command: String): String? {
         val nodes = phone.nodes()
-        val node = NodeMatcher.find(target, nodes) ?: run { runModel(command); return }
-        if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText()))) return
+        val node = NodeMatcher.find(target, nodes) ?: return runModel(command)
+        if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText(), phone.onHomeScreen()))) return null
         phone.tap(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat())
+        return "Tapped \"${node.label.take(60)}\"."
     }
 
-    private suspend fun type(text: String, command: String) {
-        if (!allowed(SafetyPolicy.checkType(phone.focusedFieldLabel(), phone.nodes().allText()))) return
-        if (!phone.inputText(text)) runModel(command)
+    private suspend fun type(text: String, command: String): String? {
+        if (!allowed(SafetyPolicy.checkType(phone.focusedFieldLabel(), phone.nodes().allText()))) return null
+        return if (phone.inputText(text)) "Typed \"$text\"." else runModel(command)
     }
 
-    private suspend fun search(query: String, command: String) {
-        val nodes = phone.nodes()
-        val box = NodeMatcher.firstEditable(nodes) ?: NodeMatcher.find("search", nodes)
-        if (box == null) { runModel(command); return }
+    private suspend fun search(query: String, command: String): String? {
+        val box = NodeMatcher.searchBox(phone.nodes()) ?: return runModel(command)
         phone.tap(box.bounds.centerX.toFloat(), box.bounds.centerY.toFloat())
         phone.waitForIdle(maxMs = 1000)
-        if (!phone.inputText(query)) { runModel(command); return }
-        phone.pressEnter()
+        if (!allowed(SafetyPolicy.checkType(phone.focusedFieldLabel(), phone.nodes().allText()))) return null
+        if (!phone.inputText(query)) return runModel(command)
+        return if (pressEnter()) "Searched for \"$query\"." else null
     }
+
+    private suspend fun pressEnter(): Boolean =
+        allowed(SafetyPolicy.checkEnter(phone.focusedFieldLabel(), phone.nodes().allText())) && phone.pressEnter()
 
     // ---- Model path ----
 
-    private suspend fun runModel(task: String) {
-        val history = mutableListOf<String>()
+    /** [done] is what the fast path already did for this same command. */
+    private suspend fun runModel(task: String, done: List<String> = emptyList()): String? {
+        if (!eyesOk) _status.value = "Checking the model…"
+        if (!modelSeesTheScreen()) {
+            _status.value = "The model isn't reading the screen correctly, so I won't let it tap. Run scripts/tune.sh on your computer."
+            speaker.say("The model isn't reading the screen correctly, so I won't let it tap anything.")
+            return null
+        }
+        val history = (recentContext() + done).toMutableList()
         var parseFailures = 0
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
             val shot = phone.screenshot(maxSide = settings.screenshotSize)
             val prompt = Prompts.user(task, history)
-            // Thinking is trained in, but it can run past the token budget and lose the tool call.
-            // If that happens, ask again for this step with thinking off.
-            val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking && parseFailures == 0)
+            val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking)
             note("step $step: ${reply.timing()}")
             val parsed = try {
                 ActionParser.parse(reply.text)
@@ -186,20 +241,25 @@ class Agent(
             note("step $step: ${parsed.action}")
             val action = parsed.action
             when (action) {
-                is Action.Answer -> { _status.value = action.text; speaker.say(action.text); return }
+                is Action.Answer -> {
+                    _status.value = action.text
+                    speaker.say(action.text)
+                    return "Answered: ${action.text}"
+                }
                 is Action.Status -> {
                     val msg = if (action.complete) "Done." else "I couldn't do that."
                     _status.value = msg
                     speaker.say(msg)
-                    return
+                    return if (action.complete) parsed.summary.ifBlank { "Done." } else null
                 }
-                else -> if (!perform(action, shot)) return
+                else -> if (!perform(action, shot)) return null
             }
             history += parsed.summary.ifBlank { describe(action) }
             phone.waitForIdle()
         }
         _status.value = "Stopped after ${settings.maxSteps} steps"
         speaker.say("I stopped after ${settings.maxSteps} steps.")
+        return null
     }
 
     /** Runs one model action through the safety policy. Returns false to end the task. */
@@ -216,7 +276,7 @@ class Agent(
                     else -> error("unreachable")
                 }
                 val (x, y) = p.toPixels(w, h)
-                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText()))) return false
+                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return false
                 when (action) {
                     is Action.Click -> phone.tap(x, y)
                     is Action.DoubleTap -> phone.doubleTap(x, y)
@@ -235,7 +295,7 @@ class Agent(
             is Action.Scroll -> phone.scroll(action.direction)
             Action.NavigateBack -> phone.back()
             Action.NavigateHome -> phone.home()
-            Action.KeyboardEnter -> phone.pressEnter()
+            Action.KeyboardEnter -> if (!pressEnter()) return false
             Action.Wait -> phone.waitForIdle(maxMs = 1500)
             is Action.Answer, is Action.Status -> Unit
         }
@@ -249,8 +309,7 @@ class Agent(
         is Verdict.Confirm -> {
             _status.value = v.question
             speaker.sayAndWait(v.question)
-            val answer = speech.listen()?.lowercase().orEmpty()
-            val yes = Regex("\\b(yes|yeah|yep|go ahead|do it|confirm|sure)\\b").containsMatchIn(answer)
+            val yes = SafetyPolicy.isYes(speech.listen())
             if (!yes) { _status.value = "Cancelled"; speaker.say("Okay, cancelled.") }
             yes
         }
@@ -277,5 +336,7 @@ class Agent(
         private const val TAG = "SkyFold"
         /** Agent steps always use this llama-server slot so its prompt cache stays warm. */
         const val SLOT_AGENT = 0
+        /** How long a finished command stays in the model's context for follow-ups. */
+        private const val FOLLOW_UP_WINDOW_MS = 3 * 60_000L
     }
 }

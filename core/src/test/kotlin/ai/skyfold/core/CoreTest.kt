@@ -79,9 +79,22 @@ class CommandRouterTest {
         assertEquals(Route.Search("cheap ramen"), CommandRouter.route("search for cheap ramen"))
     }
 
-    @Test fun opensThenHandsTheRestToTheModel() {
-        val r = CommandRouter.route("open Uber Eats and find the cheapest ramen")
-        assertEquals(Route.OpenApp("uber eats", "open Uber Eats and find the cheapest ramen"), r)
+    @Test fun splitsOpenAndTheRest() {
+        assertEquals(
+            Route.OpenApp("uber eats", "find the cheapest ramen"),
+            CommandRouter.route("open Uber Eats and find the cheapest ramen"),
+        )
+        assertEquals(Route.OpenApp("maps", "navigate to Reston"), CommandRouter.route("Open Maps and then navigate to Reston."))
+        assertEquals(Route.OpenApp("maps", "navigate to Reston"), CommandRouter.route("open maps, then navigate to Reston"))
+    }
+
+    @Test fun routesNavigationToMaps() {
+        assertEquals(Route.Navigate("Reston", true), CommandRouter.route("navigate to Reston"))
+        assertEquals(Route.Navigate("12 Main St, Reston", true), CommandRouter.route("Take me to 12 Main St, Reston."))
+        assertEquals(Route.Navigate("Dulles Airport", false), CommandRouter.route("give me directions to Dulles Airport in Google Maps"))
+        assertEquals(Route.Navigate("Bed Bath and Beyond", true), CommandRouter.route("navigate to Bed Bath and Beyond"))
+        assertEquals(Route.Back, CommandRouter.route("navigate back"))
+        assertIs<Route.Model>(CommandRouter.route("navigate to Reston and find a coffee shop"))
     }
 
     @Test fun sendsQuestionsToTheModel() {
@@ -104,6 +117,8 @@ class MatcherTest {
         assertEquals("com.sec.android.app.camera", AppMatcher.best("the camera", apps)?.packageName)
         assertEquals("com.google.android.apps.photos", AppMatcher.best("photos", apps)?.packageName)
         assertNull(AppMatcher.best("spotify", apps))
+        assertEquals("com.whatsapp", AppMatcher.exact("whats app", apps)?.packageName)
+        assertNull(AppMatcher.exact("photos", apps))
     }
 
     private fun node(text: String, clickable: Boolean = true, editable: Boolean = false, top: Int = 0) =
@@ -114,8 +129,13 @@ class MatcherTest {
         assertEquals("Settings", NodeMatcher.find("settings", nodes)?.text)
         assertEquals("Sign in", NodeMatcher.find("sign in", nodes)?.text)
         assertNull(NodeMatcher.find("checkout", nodes))
-        val fields = listOf(node("To", editable = true, top = 400), node("Search", editable = true, top = 100))
-        assertEquals("Search", NodeMatcher.firstEditable(fields)?.text)
+    }
+
+    @Test fun searchNeverPicksAChatBox() {
+        val chat = node("Message", editable = true, top = 100)
+        assertEquals("Search here", NodeMatcher.searchBox(listOf(chat, node("Search here", editable = true, top = 400)))?.text)
+        assertEquals("Search", NodeMatcher.searchBox(listOf(chat, node("Search")))?.text)
+        assertNull(NodeMatcher.searchBox(listOf(chat)))
     }
 }
 
@@ -130,6 +150,25 @@ class SafetyPolicyTest {
     @Test fun confirmsSends() {
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Send", "Message"))
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Delete", ""))
+    }
+
+    @Test fun paymentAppIconsDontBlockTheHomeScreen() {
+        val home = "Maps\nGoogle Pay\nPhotos"
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Maps", home, onHomeScreen = true))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Maps", home))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Buy now", home, onHomeScreen = true))
+    }
+
+    @Test fun enterOnlyRunsFreelyInSearchBoxes() {
+        assertEquals(Verdict.Allow, SafetyPolicy.checkEnter("Search here com.google.android.apps.maps:id/search_box", ""))
+        assertIs<Verdict.Confirm>(SafetyPolicy.checkEnter("Message", ""))
+        assertIs<Verdict.Confirm>(SafetyPolicy.checkEnter(null, ""))
+        assertIs<Verdict.Block>(SafetyPolicy.checkEnter("Search", "Card number"))
+    }
+
+    @Test fun onlyAClearYesCounts() {
+        for (a in listOf("yes", "Yeah, go ahead", "sure")) assertTrue(SafetyPolicy.isYes(a), a)
+        for (a in listOf(null, "", "no", "don't do it", "I'm not sure", "yes wait stop")) assertTrue(!SafetyPolicy.isYes(a), "$a")
     }
 
     @Test fun allowsOrdinaryTaps() {

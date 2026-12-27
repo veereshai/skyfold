@@ -15,15 +15,22 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
                                                                   (llama.cpp Hexagon backend)              (loop until done)
 ```
 
-- **Most commands never touch the model.** "Open Maps", "tap settings", "search for ramen", "scroll down", "go back"
-  are handled straight from Android's accessibility tree (`core/…/CommandRouter.kt`).
+- **Most commands never touch the model.** "Open Maps", "navigate to Reston", "tap settings", "search for ramen",
+  "scroll down", "go back" are handled straight from Android's accessibility tree (`core/…/CommandRouter.kt`).
 - **The model only wakes up when needed.** Anything else ("what's the cheapest ramen on this menu?") goes to
   Microsoft's [Sico-GUI-4B](https://huggingface.co/microsoft/Sico-GUI-4B), running in `llama-server` on the phone's NPU.
   It sees the screenshot and replies with one action at a time, using the exact prompt it was trained on.
 - **Warm prompt cache.** Agent steps are pinned to one server slot with `cache_prompt`, so the long system prompt is
   processed once and each step only pays for the new screenshot.
+- **Every model step is one valid action.** A grammar (`core/…/ModelGrammar.kt`) stops the model from writing anything
+  else. Because that would also turn garbage into a valid-looking tap, the app first gives the model a small eye test
+  and won't let it act until it passes.
+- **Follow-ups.** The last few finished commands (3 minutes) are passed along, so "now find parking there" works from context.
+- **Screenshots, not video.** OpenAI's Skydive streams live video to a large cloud model. This reads one screenshot per
+  step, because a 4B model on a phone needs seconds per look.
 - **Safety rails** (`core/…/SafetyPolicy.kt`): it refuses to tap anything that pays, buys or subscribes, stops on
-  card or PIN screens, and asks for a spoken "yes" before anything that sends, posts, deletes or calls. Tapping the
+  card or PIN screens, and asks for a spoken "yes" before anything that sends, posts, deletes or calls, or before
+  pressing Enter outside a search box. Tapping the
   mic button while it's working stops it before its next action.
 
 ## Layout
@@ -43,22 +50,25 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
 2. **Model and runtime:** `scripts/setup_phone.sh` builds llama.cpp with the Hexagon NPU backend, downloads
    Sico-GUI-4B (f16 and vision projector), quantises it to Q4_0 and pushes everything to `/data/local/tmp`.
    About 8.5 GB download, about 3.3 GB on the phone.
-3. **Start the server:** `scripts/start_server.sh`. It keeps running after you unplug, until the phone restarts.
-   Use `FOREGROUND=1 scripts/start_server.sh` to see errors.
+3. **Tune and start the server:** `scripts/tune.sh`. It tries several NPU/CPU settings, checks that the model taps the
+   right things on a drawn screen, saves the fastest correct one and starts the server with it. After a reboot,
+   `scripts/start_server.sh` is enough. Use `FOREGROUND=1 scripts/start_server.sh` to see errors.
 4. *(Optional)* `scripts/try_harness.sh "Open the Camera app"` drives the phone from your computer with
    Microsoft's own harness. If this works, the model side is good.
 5. **App:** open this folder in Android Studio and run the `app` configuration on the phone. In the app:
    turn on *SkyFold voice control* in Accessibility settings, allow the microphone, and tap *Check model server*.
 6. Tap the floating blue mic and speak.
 
-## Speed
+## Speed and accuracy
 
-`scripts/bench.sh "Open the first restaurant"` times one model step on the phone with whatever is on screen:
-image and prompt time, generation time and tokens per second, with thinking off and on, at two screenshot sizes.
-`scripts/bench.sh --devices …` repeats it with the image encoder on the default device, the NPU (`HTP0`) and the GPU.
-The app's *Recent activity* list shows the same breakdown for every real step.
+- `scripts/tune.sh` finds the fastest settings that are also correct (add `--gpu` to try the GPU for images).
+- `scripts/bench.sh "Open the first restaurant"` times one step on the phone's current screen and shows the model's answer.
+- The app's *Recent activity* list shows the same timings for every real step.
 
-Thinking is off by default: on the phone a thinking step can produce over 1,000 tokens.
+Two open llama.cpp bugs matter here. Qwen3.5-based models like Sico-GUI write garbage on this chip with the default
+memory setting ([32994](https://github.com/ggml-org/llama.cpp/issues/32994)), so we set `GGML_HEXAGON_HOSTBUF=0`. The NPU
+can also garble tall images ([31104](https://github.com/ggml-org/llama.cpp/issues/31104), reported on an older chip), so
+images are encoded on the CPU unless tuning shows the NPU gets them right.
 
 ## Testing
 
@@ -70,9 +80,6 @@ gradle -Pskyfold.coreOnly=true :core:test   # core logic, no Android SDK needed
 
 - `core/` is tested. `app/` and `scripts/` were written without a phone or Android SDK to hand, so expect some
   first-run fixes.
-- **Vision encoder placement is unverified.** The language model runs on the NPU; whether the image encoder does too
-  depends on llama.cpp's multimodal support for Hexagon. Try `VISION_DEVICE=HTP0` or `VISION_DEVICE=GPUOpenCL` with
-  `start_server.sh` and compare step times in `adb logcat -s SkyFold`.
 - **Speech:** v1 uses Android's on-device recogniser. The original build used FluidVoice's Fluid Speech Pro
   (~0.1 s per command). See `docs/SPEECH.md` for swapping it in.
 - The server is started from `adb shell`, so it has to be restarted after a reboot. Bundling it into the app is a

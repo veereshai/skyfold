@@ -9,3 +9,5 @@ llama.cpp/
 pkg-android/
 captures/
 .bench-venv/
+scripts/server.env
+__pycache__/

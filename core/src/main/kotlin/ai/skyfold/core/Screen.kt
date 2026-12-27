@@ -40,7 +40,10 @@ object NodeMatcher {
         return if (best.second >= 0.6) best.first else null
     }
 
-    /** First text field on screen, preferring one that is focused-looking (top-most). */
-    fun firstEditable(nodes: List<ScreenNode>): ScreenNode? =
-        nodes.filter { it.editable && it.bounds.area > 0 }.minByOrNull { it.bounds.top }
+    /** The search box, or the button that opens one. Never some other text field, like a chat box. */
+    fun searchBox(nodes: List<ScreenNode>): ScreenNode? =
+        nodes.filter { n ->
+            n.editable && n.bounds.area > 0 &&
+                Text.tokens("${n.label} ${n.viewId.orEmpty()}").any { it.startsWith("search") }
+        }.minByOrNull { it.bounds.top } ?: find("search", nodes)
 }

@@ -6,6 +6,10 @@ data class InstalledApp(val label: String, val packageName: String)
 object AppMatcher {
     private val filler = setOf("the", "app", "application", "my")
 
+    /** An app whose name is exactly what was said, give or take case and spacing. */
+    fun exact(spoken: String, apps: List<InstalledApp>): InstalledApp? =
+        apps.firstOrNull { Text.matchScore(Text.normalize(spoken), Text.normalize(it.label)) >= 0.97 }
+
     fun best(spoken: String, apps: List<InstalledApp>): InstalledApp? {
         val q = Text.tokens(spoken).filterNot { it in filler }.joinToString(" ")
         if (q.isEmpty()) return null

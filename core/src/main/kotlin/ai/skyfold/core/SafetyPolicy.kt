@@ -11,7 +11,8 @@ sealed interface Verdict {
  * Hard rules the model can't talk its way past:
  * - never tap anything that pays, buys or subscribes;
  * - never act on a screen asking for card details or a payment PIN;
- * - ask before tapping anything that sends, posts, deletes or calls.
+ * - ask before tapping anything that sends, posts, deletes or calls;
+ * - ask before pressing Enter anywhere but a search or address box, since Enter can send.
  */
 object SafetyPolicy {
     private val payLabels = listOf(
@@ -29,14 +30,19 @@ object SafetyPolicy {
         "confirm", "accept", "tweet", "upload",
     )
 
-    /** [targetLabel] is the text of the node under the tap, if known. */
-    fun checkTap(targetLabel: String?, screenText: String): Verdict {
+    private val searchFieldHints = listOf("search", "url", "address bar", "find", "where to", "destination")
+
+    /**
+     * [targetLabel] is the text of the node under the tap, if known. On the launcher the names of
+     * payment apps are just icons, so [onHomeScreen] skips the payment-screen check, not the label check.
+     */
+    fun checkTap(targetLabel: String?, screenText: String, onHomeScreen: Boolean = false): Verdict {
         val label = targetLabel?.let(Text::normalize).orEmpty()
         val screen = Text.normalize(screenText)
         if (label.isNotEmpty() && payLabels.any { matchesWord(label, it) }) {
             return Verdict.Block("I won't tap \"$targetLabel\": I don't make payments or purchases.")
         }
-        if (paymentScreenHints.any { screen.contains(it) }) {
+        if (!onHomeScreen && paymentScreenHints.any { screen.contains(it) }) {
             return Verdict.Block("This looks like a payment screen, so I've stopped. You can finish it yourself.")
         }
         if (label.isNotEmpty() && sendLabels.any { matchesWord(label, it) }) {
@@ -55,6 +61,25 @@ object SafetyPolicy {
             return Verdict.Block("This looks like a payment screen, so I've stopped.")
         }
         return Verdict.Allow
+    }
+
+    /** Enter submits a search, but in a chat it can send the message. */
+    fun checkEnter(fieldLabel: String?, screenText: String): Verdict {
+        if (paymentScreenHints.any { Text.normalize(screenText).contains(it) }) {
+            return Verdict.Block("This looks like a payment screen, so I've stopped.")
+        }
+        val f = fieldLabel?.let(Text::normalize).orEmpty()
+        if (searchFieldHints.any { matchesWord(f, it) }) return Verdict.Allow
+        return Verdict.Confirm("About to press Enter, which may send this. Say yes to go ahead.")
+    }
+
+    private val yes = Regex("\\b(yes|yeah|yep|go ahead|do it|confirm|sure)\\b")
+    private val no = Regex("\\b(no|nope|not|don t|dont|stop|cancel|wait|never)\\b")
+
+    /** A spoken yes, with no hint of a no: "don't do it" and "not sure" both mean stop. */
+    fun isYes(answer: String?): Boolean {
+        val a = answer?.let(Text::normalize).orEmpty()
+        return yes.containsMatchIn(a) && !no.containsMatchIn(a)
     }
 
     private fun matchesWord(label: String, word: String): Boolean =

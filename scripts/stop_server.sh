@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-adb shell "pkill -f llama-server" && echo "Stopped." || echo "Not running."
+adb shell "pkill -f '[l]lama-server'" && echo "Stopped." || echo "Not running."

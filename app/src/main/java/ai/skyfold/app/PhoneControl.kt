@@ -2,14 +2,18 @@ package ai.skyfold.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import ai.skyfold.core.Bounds
 import ai.skyfold.core.InstalledApp
 import ai.skyfold.core.ScreenNode
@@ -35,7 +39,9 @@ class PhoneControl(private val service: AccessibilityService) {
 
     private fun snapshot(): List<Pair<ScreenNode, AccessibilityNodeInfo>> {
         val out = ArrayList<Pair<ScreenNode, AccessibilityNodeInfo>>(256)
-        val roots = service.windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+        // Skip our own mic bubble: it repeats the command, so "tap settings" would match itself.
+        val roots = service.windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
         val rect = Rect()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             if (depth > 60 || out.size > 2000) return
@@ -62,6 +68,14 @@ class PhoneControl(private val service: AccessibilityService) {
     fun labelAt(x: Float, y: Float): String? =
         nodes().filter { it.bounds.contains(x, y) && it.label.isNotBlank() }
             .minByOrNull { it.bounds.area }?.label
+
+    /** True when the launcher is in front, where payment app names are only icons. */
+    fun onHomeScreen(): Boolean {
+        val home = service.packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName ?: return false
+        return service.rootInActiveWindow?.packageName?.toString() == home
+    }
 
     fun screenSize(): Pair<Int, Int> {
         val r = Rect()
@@ -209,6 +223,24 @@ class PhoneControl(private val service: AccessibilityService) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         service.startActivity(intent)
         return true
+    }
+
+    /** Opens Google Maps on a route, starting turn-by-turn if [start]. Falls back to any maps app. */
+    fun navigate(destination: String, start: Boolean): Boolean {
+        val q = Uri.encode(destination)
+        val route = if (start) "google.navigation:q=$q" else "https://www.google.com/maps/dir/?api=1&destination=$q"
+        val intents = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse(route)).setPackage("com.google.android.apps.maps"),
+            Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")),
+        )
+        return intents.any { intent ->
+            try {
+                service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (e: ActivityNotFoundException) {
+                false
+            }
+        }
     }
 
     fun invalidateAppCache() { appCache = null }
