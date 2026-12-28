@@ -30,6 +30,21 @@ fun List<ScreenNode>.allText(): String = joinToString("\n") { it.label }.trim()
 fun List<ScreenNode>.at(x: Float, y: Float): ScreenNode? =
     filter { it.bounds.contains(x, y) && it.label.isNotBlank() }.minByOrNull { it.bounds.area }
 
+/**
+ * What a tap here would press, for the safety check. A button is often an unlabelled box around its text, so a tap
+ * on its edge isn't on any words. Then this is the first label inside the box.
+ */
+fun List<ScreenNode>.tapLabel(x: Float, y: Float): String? {
+    val under = at(x, y)
+    val button = filter { it.clickable && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area } ?: return under?.label
+    if (under != null && under.bounds.area <= button.bounds.area) return under.label
+    val inside = filter {
+        it.label.isNotBlank() && it.bounds.area < button.bounds.area &&
+            button.bounds.contains(it.bounds.centerX.toFloat(), it.bounds.centerY.toFloat())
+    }
+    return (inside.minByOrNull { it.bounds.top } ?: under)?.label
+}
+
 /** Whether the same thing is still under a pixel. Digits may differ, because clocks and counters tick. */
 fun sameTarget(before: List<ScreenNode>, now: List<ScreenNode>, x: Float, y: Float): Boolean {
     fun what(nodes: List<ScreenNode>) = nodes.at(x, y)?.label?.replace(Regex("\\d+"), "#")

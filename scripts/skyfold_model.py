@@ -31,7 +31,7 @@ def _post(body, timeout):
     return r.stdout
 
 
-def fit(img, max_side=768):
+def fit(img, max_side=1024):
     """Shrinks an image to the size the app sends and returns it as JPEG."""
     img = img.convert("RGB")
     scale = min(1.0, max_side / max(img.size))

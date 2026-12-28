@@ -3,9 +3,10 @@ package ai.skyfold.core
 import kotlin.math.max
 
 /**
- * Corrects near misses. The model says what it's about to tap ("Tap 'About phone'"), but on a dense list its
- * coordinate can land one row off. If it names exactly one thing on the screen, and that thing is right next to
- * where the tap would land, this returns a tap on the thing it named.
+ * Makes the tap match the words. The model says what it's about to tap ("Open About phone"), but on a dense list its
+ * coordinate can land on another row. On the Fold, every such miss had the right words and the wrong coordinate.
+ * So if it names exactly one button on the screen, and the tap would land just beside it or on some other labelled
+ * button, this returns a tap on the one it named.
  */
 object TapAim {
     private const val NEAR = 0.08 // of the screen height, about one row in a list
@@ -27,7 +28,13 @@ object TapAim {
         val names = named.map { it.first }.distinct().let { all -> all.filter { n -> all.none { it != n && " $n " in " $it " } } }
         if (names.size != 1) return null
         val (_, node, button) = named.filter { it.first == names[0] }.minBy { distance(it.third, x, y) }
-        return node.takeIf { distance(button, x, y).let { d -> d > 0 && d <= NEAR * height } }
+        val off = distance(button, x, y)
+        if (off == 0f) return null
+        val hit = buttons.filter { it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }
+        val hitsAnother = hit != null && nodes.any { n ->
+            n.label.isNotBlank() && hit.bounds.contains(n.bounds.centerX.toFloat(), n.bounds.centerY.toFloat())
+        }
+        return node.takeIf { hitsAnother || off <= NEAR * height }
     }
 
     /** How far a point is outside a box, along the worse axis. 0 inside it. */

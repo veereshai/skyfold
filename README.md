@@ -29,9 +29,9 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
 - **Screenshots, not video.** OpenAI's Skydive streams live video to a large cloud model. This reads one screenshot per
   step, because a 4B model on a phone needs seconds per look.
 - **Safety rails** (`core/…/SafetyPolicy.kt`): it refuses to tap anything that pays, buys or subscribes, stops on
-  card or PIN screens, and asks for a spoken "yes" before anything that sends, posts, deletes or calls, or before
-  pressing Enter outside a search box. Tapping the
-  mic button while it's working stops it before its next action.
+  card or PIN screens, and asks for a spoken "yes" before anything that sends, posts, deletes, calls, installs,
+  updates, resets or restarts, or before pressing Enter outside a search box. Tapping the mic button while it's
+  working stops it before its next action.
 
 ## Layout
 
@@ -67,7 +67,10 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
   taps on pictures in `captures/`.
 - The app's *Recent activity* list shows the same timings for every real step.
 
-On a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7 to 9 s with images on the
+Screenshots are sent at 1024 px on the long edge. On a dense Settings page, 768 px hit 3 of 5 rows (about 2.4 s per step),
+1024 px hit all 5 (2.9 s) and 1280 px hit all 5 (3.9 s).
+
+At 768 px on a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7 to 9 s with images on the
 CPU and 18 s on the CPU alone. All of them tapped the right things on the drawn test screen, 5 out of 5.
 
 - **Keep `-ngl 99`**, which puts every model layer on the NPU. The NPU doesn't report its memory, so llama.cpp's automatic

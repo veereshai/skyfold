@@ -186,7 +186,7 @@ class Agent(
         phone.waitForIdle(maxMs = 3000)
         val next = CommandRouter.route(rest)
         note("then: $next")
-        return if (next is Route.Model) runModel(command, listOf(opened)) else runRoute(next, rest)
+        return if (next is Route.Model) runModel(next.task, listOf(opened)) else runRoute(next, rest)
     }
 
     private suspend fun navigate(r: Route.Navigate, command: String): String? {

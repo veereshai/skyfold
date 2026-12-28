@@ -18,7 +18,7 @@ tasks = [a for a in sys.argv[1:] if a != "--sizes"] or ["Open the first item on 
 if "--sizes" in sys.argv:
     runs = [(f"{size} px", size, False) for size in (768, 1024, 1280)]
 else:
-    runs = [("thinking off", 768, False), ("thinking on", 768, True)]
+    runs = [("thinking off", 1024, False), ("thinking on", 1024, True)]
 subprocess.run(["adb", "forward", "tcp:8080", "tcp:8080"], check=True, capture_output=True)
 screen = m.phone_screenshot().convert("RGB")
 print(f"Screen: {screen.width}x{screen.height}")

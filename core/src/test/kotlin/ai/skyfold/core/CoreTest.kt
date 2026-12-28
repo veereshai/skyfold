@@ -139,6 +139,17 @@ class MatcherTest {
         assertNull(NodeMatcher.searchBox(listOf(chat)))
     }
 
+    @Test fun readsTheButtonEvenWhenTheTapIsOnItsEdge() {
+        val page = ScreenNode("Software update", null, null, null, Bounds(0, 0, 1000, 1000), false, false, true)
+        val box = ScreenNode(null, null, null, null, Bounds(100, 400, 900, 500), true, false, false)
+        val text = ScreenNode("Check for updates", null, null, null, Bounds(400, 430, 600, 470), false, false, false)
+        val nodes = listOf(page, box, text)
+        assertEquals("Check for updates", nodes.tapLabel(500f, 450f))
+        assertEquals("Check for updates", nodes.tapLabel(150f, 410f))
+        assertEquals("Software update", nodes.tapLabel(500f, 800f))
+        assertNull(nodes.tapLabel(2000f, 2000f))
+    }
+
     @Test fun noticesWhenAnotherThingIsUnderTheTap() {
         val page = ScreenNode("Settings", null, null, null, Bounds(0, 0, 100, 500), false, false, true)
         val before = listOf(page, node("Battery, 73%", top = 100))
@@ -170,6 +181,11 @@ class TapAimTest {
         assertEquals("About phone", aim("Tap 'About phone' to find the Android version.", 300f, 1355f))
     }
 
+    @Test fun movesATapOnAnotherRowHoweverFar() {
+        // From the Fold: it said this and tapped Software update.
+        assertEquals("About phone", aim("About phone is visible in the Settings list. Open it to find the Android version.", 300f, 1170f))
+    }
+
     @Test fun leavesGoodTapsAlone() {
         assertNull(aim("Tap 'About phone' to find the Android version.", 300f, 1500f)) // on the row, off the words
     }
@@ -177,7 +193,7 @@ class TapAimTest {
     @Test fun leavesUnclearOnesAlone() {
         assertNull(aim("Software update is visible, but About phone is a better match.", 300f, 1355f)) // names two rows
         assertNull(aim("Open this row.", 300f, 1355f)) // names none
-        assertNull(aim("Tap 'About phone'.", 300f, 400f)) // too far off to be a near miss
+        assertNull(aim("Close the panel above About phone.", 300f, 400f)) // far off, on something without a label
         assertNull(aim("In Settings, open the menu.", 300f, 200f)) // a page title isn't a button
     }
 }
@@ -215,6 +231,14 @@ class SafetyPolicyTest {
     @Test fun confirmsSends() {
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Send", "Message"))
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Delete", ""))
+    }
+
+    @Test fun confirmsSystemChanges() {
+        for (l in listOf("Check for updates", "Install", "Restart now", "Reset all settings", "Optimize now", "Uninstall")) {
+            assertIs<Verdict.Confirm>(SafetyPolicy.checkTap(l, "Settings"), l)
+        }
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Software update", "Settings")) // only opens a page
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Clear query", "Settings"))
     }
 
     @Test fun paymentAppIconsDontBlockTheHomeScreen() {

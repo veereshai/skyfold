@@ -19,8 +19,8 @@ import ai.skyfold.core.InstalledApp
 import ai.skyfold.core.ScreenNode
 import ai.skyfold.core.ScrollDirection
 import ai.skyfold.core.Settling
-import ai.skyfold.core.at
 import ai.skyfold.core.sameTarget
+import ai.skyfold.core.tapLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
@@ -94,8 +94,8 @@ class PhoneControl(private val service: AccessibilityService) {
         return out
     }
 
-    /** Label of the smallest labelled node under a pixel, for the safety check. */
-    fun labelAt(x: Float, y: Float): String? = nodes().at(x, y)?.label
+    /** What a tap on a pixel would press, for the safety check. */
+    fun labelAt(x: Float, y: Float): String? = nodes().tapLabel(x, y)
 
     /** Identifies the page in front. Every new page or dialog gets its own window id. */
     private fun page(): String? = service.rootInActiveWindow?.let { "${it.packageName}/${it.windowId}" }

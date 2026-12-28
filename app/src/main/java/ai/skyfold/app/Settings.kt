@@ -18,9 +18,12 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("thinking_v2", false)
         set(v) = prefs.edit().putBoolean("thinking_v2", v).apply()
 
-    /** Long edge of the screenshot sent to the model, in pixels. Smaller = fewer image tokens. */
+    /**
+     * Long edge of the screenshot sent to the model, in pixels. Smaller is faster but aims worse: on the Fold's
+     * Settings list, 768 hit 3 of 5 rows, and 1024 hit all 5 for about 0.5 s more per step.
+     */
     var screenshotSize: Int
-        get() = prefs.getInt("screenshot_size", 768)
+        get() = prefs.getInt("screenshot_size", 1024)
         set(v) = prefs.edit().putInt("screenshot_size", v).apply()
 
     var maxSteps: Int

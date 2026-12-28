@@ -12,6 +12,7 @@ sealed interface Verdict {
  * - never tap anything that pays, buys or subscribes;
  * - never act on a screen asking for card details or a payment PIN;
  * - ask before tapping anything that sends, posts, deletes or calls;
+ * - ask before tapping anything that installs, updates, resets or restarts;
  * - ask before pressing Enter anywhere but a search or address box, since Enter can send.
  */
 object SafetyPolicy {
@@ -30,6 +31,14 @@ object SafetyPolicy {
         "confirm", "accept", "tweet", "upload",
     )
 
+    private val systemLabels = listOf(
+        "update", "updates", "install", "uninstall", "restart", "reboot", "power off", "reset", "erase", "format",
+        "clear data", "clear cache", "clear all", "clean", "clean now", "optimize", "optimise", "force stop",
+        "sign out", "log out",
+    )
+    /** Rows in Settings that only open a page. The buttons that act are on that page. */
+    private val harmlessLabels = setOf("software update", "software updates")
+
     private val searchFieldHints = listOf("search", "url", "address bar", "find", "where to", "destination")
 
     /**
@@ -45,7 +54,7 @@ object SafetyPolicy {
         if (!onHomeScreen && paymentScreenHints.any { screen.contains(it) }) {
             return Verdict.Block("This looks like a payment screen, so I've stopped. You can finish it yourself.")
         }
-        if (label.isNotEmpty() && sendLabels.any { matchesWord(label, it) }) {
+        if (label.isNotEmpty() && label !in harmlessLabels && (sendLabels + systemLabels).any { matchesWord(label, it) }) {
             return Verdict.Confirm("About to tap \"$targetLabel\". Say yes to go ahead.")
         }
         return Verdict.Allow
