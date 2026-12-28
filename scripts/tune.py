@@ -5,8 +5,9 @@ For each setting it restarts the model server, shows the model a drawn phone scr
 tap named things on it. A setting only counts if the taps land on the right things. The fastest one
 that passes is saved to scripts/server.env, and start_server.sh uses it from then on.
 
-    scripts/tune.sh          # about 1 minute per setting
-    scripts/tune.sh --gpu    # also try the image encoder on the GPU (slow first start)
+    scripts/tune.sh            # about 1 minute per setting
+    scripts/tune.sh --gpu      # also try the image encoder on the GPU (slow first start)
+    scripts/tune.sh --compare  # also try settings known or suspected to be bad, to see what they do
 """
 import os
 import statistics
@@ -21,15 +22,20 @@ import skyfold_model as m
 HERE = Path(__file__).resolve().parent
 SAFE = "GGML_HEXAGON_HOSTBUF=0"
 PRECISE = SAFE + " GGML_HEXAGON_MM_SELECT=2 GGML_HEXAGON_OPLOWER=0"
-CONFIGS = [  # name, language model device, image encoder device, extra settings
-    ("NPU, images on CPU", "HTP0", "none", SAFE),
-    ("NPU, images on NPU", "HTP0", "HTP0", SAFE),
-    ("NPU high precision, images on CPU", "HTP0", "none", PRECISE),
-    ("CPU only", "none", "none", ""),
-    ("old settings, for comparison", "HTP0", "HTP0", ""),
+CONFIGS = [  # name, language model device, image encoder device, extra settings, layers on the device
+    ("NPU, images on NPU", "HTP0", "HTP0", SAFE, "99"),
+    ("NPU, images on CPU", "HTP0", "none", SAFE, "99"),
+    ("NPU high precision, images on CPU", "HTP0", "none", PRECISE, "99"),
+    ("CPU only", "none", "none", "", "99"),
 ]
 if "--gpu" in sys.argv:
-    CONFIGS.insert(1, ("NPU, images on GPU", "HTP0", "GPUOpenCL", SAFE))
+    CONFIGS.insert(2, ("NPU, images on GPU", "HTP0", "GPUOpenCL", SAFE, "99"))
+COMPARE_ONLY = []  # reported, but never saved
+if "--compare" in sys.argv:
+    COMPARE_ONLY = [
+        ("NPU, no memory workaround", "HTP0", "HTP0", "", "99"),
+        ("first SkyFold version", "HTP0", "HTP0", "", "auto"),  # it let llama.cpp choose the layers
+    ]
 PASS = 4  # of the 5 taps below
 
 
@@ -69,8 +75,8 @@ def hit(act, name):
     return x0 <= x <= x1 and y0 <= y <= y1
 
 
-def start(device, vision, hexenv):
-    env = dict(os.environ, DEVICE=device, VISION_DEVICE=vision, HEX_ENV=hexenv)
+def start(device, vision, hexenv, ngl):
+    env = dict(os.environ, DEVICE=device, VISION_DEVICE=vision, HEX_ENV=hexenv, NGL=ngl)
     return subprocess.run([str(HERE / "start_server.sh")], env=env).returncode == 0
 
 
@@ -92,9 +98,9 @@ def trial():
 
 
 results = []
-for name, device, vision, hexenv in CONFIGS:
+for name, *cfg in CONFIGS + COMPARE_ONLY:
     print(f"\n===== {name} =====", flush=True)
-    if not start(device, vision, hexenv):
+    if not start(*cfg):
         results.append((name, "didn't start", None, None))
         continue
     try:
@@ -105,19 +111,20 @@ for name, device, vision, hexenv in CONFIGS:
     except OSError as e:
         results.append((name, f"failed: {e}", None, None))
         continue
-    results.append((name, f"{hits} right", secs, (device, vision, hexenv) if hits >= PASS else None))
+    results.append((name, f"{hits} right", secs, cfg if hits >= PASS else None))
 
 print("\n===== Summary =====")
 for name, verdict, secs, cfg in results:
     print(f"{'PASS' if cfg is not None else 'fail'}  {name:36} {verdict:14} {f'{secs:.1f}s per step' if secs else ''}")
 
-passed = [r for r in results if r[3] is not None]
+passed = [r for r in results[:len(CONFIGS)] if r[3] is not None]
 if not passed:
     sys.exit("\nNo setting passed, so nothing was saved. Don't use model commands yet; paste this output in the thread.")
-name, _, secs, (device, vision, hexenv) = min(passed, key=lambda r: r[2])
+name, _, secs, best = min(passed, key=lambda r: r[2])
+device, vision, hexenv, ngl = best
 (HERE / "server.env").write_text(
     f"# Written by scripts/tune.sh: {name}, {secs:.1f}s per step\n"
-    f'DEVICE="${{DEVICE-{device}}}"\nVISION_DEVICE="${{VISION_DEVICE-{vision}}}"\nHEX_ENV="${{HEX_ENV-{hexenv}}}"\n'
+    f'DEVICE="${{DEVICE-{device}}}"\nVISION_DEVICE="${{VISION_DEVICE-{vision}}}"\nHEX_ENV="${{HEX_ENV-{hexenv}}}"\nNGL="${{NGL-{ngl}}}"\n'
 )
 print(f"\nBest: {name}. Saved to scripts/server.env. Restarting the server with it.")
-sys.exit(0 if start(device, vision, hexenv) else 1)
+sys.exit(0 if start(*best) else 1)

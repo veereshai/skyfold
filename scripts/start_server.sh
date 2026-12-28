@@ -6,7 +6,8 @@
 # then the defaults below:
 #   QUANT=Q4_0            model file to use
 #   DEVICE=HTP0           where the language model runs: HTP0 (NPU) or none (CPU)
-#   VISION_DEVICE=none    where the image encoder runs: none (CPU), HTP0 (NPU) or GPUOpenCL
+#   VISION_DEVICE=HTP0    where the image encoder runs: HTP0 (NPU), none (CPU) or GPUOpenCL
+#   NGL=99                model layers to put on DEVICE (99 = all)
 #   HEX_ENV="..."         extra GGML_HEXAGON_* settings
 #   WAIT=300              seconds to wait for the model to load
 #   FOREGROUND=1          run attached, to read errors while debugging
@@ -15,9 +16,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$HERE/server.env" ] && . "$HERE/server.env"
 QUANT="${QUANT-Q4_0}"
 DEVICE="${DEVICE-HTP0}"
-# The NPU's image path has an open llama.cpp bug that garbles tall screenshots (issue 31104).
-VISION_DEVICE="${VISION_DEVICE-none}"
-# With shared host buffers, Qwen3.5-based models like Sico-GUI write garbage on this chip (issue 32994).
+VISION_DEVICE="${VISION_DEVICE-HTP0}"
+# Don't leave this to llama.cpp: the NPU doesn't report its memory, so "auto" won't put any layers on it.
+NGL="${NGL-99}"
+# llama.cpp issue 32994: Qwen3.5-based models like Sico-GUI can write garbage on this chip with shared host buffers.
 HEX_ENV="${HEX_ENV-GGML_HEXAGON_HOSTBUF=0}"
 
 D=/data/local/tmp/llama.cpp
@@ -26,7 +28,7 @@ LOG=/data/local/tmp/skyfold-server.log
 CL=/data/local/tmp/skyfold-clcache   # keeps compiled GPU kernels, so only the first GPU start is slow
 ENV="LD_LIBRARY_PATH=$D/lib GGML_HEXAGON_DEVICES=HTP0 GGML_OPENCL_KERNEL_CACHE_DIR=$CL MTMD_BACKEND_DEVICE=$VISION_DEVICE $HEX_ENV"
 # Two slots: slot 0 is pinned to agent steps so its prompt cache stays warm.
-ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl 99 -np 2 -c 16384 --host 127.0.0.1 --port 8080 --jinja"
+ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl $NGL -np 2 -c 16384 --host 127.0.0.1 --port 8080 --jinja"
 
 # The [l] keeps pkill from matching the shell that runs it. Wait until the old server is really gone,
 # or the health check below could be answered by it.
@@ -34,12 +36,18 @@ adb shell "mkdir -p $CL; pkill -f '[l]lama-server'; i=0; while pgrep -f '[l]lama
 if [ "${FOREGROUND:-0}" = 1 ]; then
   exec adb shell "cd $D && $ENV ./bin/llama-server $ARGS"
 fi
-adb shell "cd $D && $ENV nohup ./bin/llama-server $ARGS > $LOG 2>&1 &"
+# Only the server itself may go to the background, with no ties to this shell. Otherwise adb waits for it forever.
+adb shell "cd $D || exit 1; $ENV nohup ./bin/llama-server $ARGS > $LOG 2>&1 < /dev/null &"
 adb forward tcp:8080 tcp:8080 >/dev/null   # lets this script check the phone's server
 echo "Starting (language model: $DEVICE, images: $VISION_DEVICE, ${HEX_ENV:-no extra settings}). Loading the model…"
+healthy() {
+  curl -s -m 2 http://127.0.0.1:8080/health | grep -q ok && return 0
+  # In WSL with Windows' adb, the forwarded port is on the Windows side, which only a Windows program can reach.
+  command -v curl.exe >/dev/null && curl.exe -s -m 2 http://127.0.0.1:8080/health | grep -q ok
+}
 END=$((SECONDS + ${WAIT:-300}))
 while [ $SECONDS -lt $END ]; do
-  if curl -s -m 2 http://127.0.0.1:8080/health | grep -q ok; then
+  if healthy; then
     echo "Model server is up on the phone."; exit 0
   fi
   sleep 1

@@ -1,5 +1,5 @@
 """Shared by bench.py and tune.py: talks to the phone's model server exactly like the app does."""
-import base64, io, json, os, re, subprocess, time, urllib.request
+import base64, io, json, os, re, shutil, subprocess, time, urllib.error, urllib.request
 from pathlib import Path
 
 from PIL import Image, ImageStat
@@ -13,6 +13,22 @@ GRAMMAR = {
 }
 URL = "http://127.0.0.1:8080/v1/chat/completions"
 _open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never send this through a proxy
+
+
+def _post(body, timeout):
+    req = urllib.request.Request(URL, body, {"Content-Type": "application/json"})
+    try:
+        with _open(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.URLError as e:
+        # In WSL with Windows' adb, the forwarded port is on the Windows side, which only a Windows program can reach.
+        if not isinstance(e.reason, ConnectionRefusedError) or not shutil.which("curl.exe"):
+            raise
+    r = subprocess.run(["curl.exe", "-sS", "--fail-with-body", "--noproxy", "127.0.0.1", "-m", str(timeout),
+                        "-H", "Content-Type: application/json", "--data-binary", "@-", URL], input=body, capture_output=True)
+    if r.returncode:
+        raise OSError(f"curl.exe: {(r.stderr + r.stdout).decode(errors='replace').strip()[:300]}")
+    return r.stdout
 
 
 def fit(img, max_side=768):
@@ -65,10 +81,8 @@ def ask(task, jpeg=None, thinking=False, grammar=True, max_tokens=512, timeout=9
     }
     if grammar:
         body["grammar"] = GRAMMAR[thinking]
-    req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.time()
-    with _open(req, timeout=timeout) as r:
-        d = json.load(r)
+    d = json.loads(_post(json.dumps(body).encode(), timeout))
     return d["choices"][0]["message"].get("content") or "", d.get("timings", {}), time.time() - t0
 
 

@@ -65,10 +65,18 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
 - `scripts/bench.sh "Open the first restaurant"` times one step on the phone's current screen and shows the model's answer.
 - The app's *Recent activity* list shows the same timings for every real step.
 
-Two open llama.cpp bugs matter here. Qwen3.5-based models like Sico-GUI write garbage on this chip with the default
-memory setting ([32994](https://github.com/ggml-org/llama.cpp/issues/32994)), so we set `GGML_HEXAGON_HOSTBUF=0`. The NPU
-can also garble tall images ([31104](https://github.com/ggml-org/llama.cpp/issues/31104), reported on an older chip), so
-images are encoded on the CPU unless tuning shows the NPU gets them right.
+On a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7.3 s with images on the
+CPU and 17.7 s on the CPU alone. All of them tapped the right things on the drawn test screen.
+
+- `start_server.sh` puts every model layer on the NPU itself (`-ngl 99`). The NPU doesn't report its memory to llama.cpp, so
+  llama.cpp's automatic choice skips it.
+- We set `GGML_HEXAGON_HOSTBUF=0` because Qwen3.5-based models like Sico-GUI can write garbage on this chip without it
+  ([32994](https://github.com/ggml-org/llama.cpp/issues/32994)). It costs no speed.
+- The NPU can garble tall images on an older chip ([31104](https://github.com/ggml-org/llama.cpp/issues/31104)). If taps land
+  in the wrong place, try `VISION_DEVICE=none scripts/start_server.sh`.
+
+On Windows, run the scripts in WSL. If WSL uses Windows' `adb.exe`, they reach the phone's server through Windows' `curl.exe`.
+`try_harness.sh` can't do that, so it needs WSL's mirrored networking mode.
 
 ## Testing
 
