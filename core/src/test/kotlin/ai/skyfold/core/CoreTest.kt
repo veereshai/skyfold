@@ -287,6 +287,18 @@ class MatcherTest {
         assertNull(NodeMatcher.firstPhoto(results, 1247, 1970))
     }
 
+    /** On the Photos tab in Maps, "Menu" is both a tab and a category of photos. */
+    @Test fun aTabWinsFromSomethingBelowItWithTheSameName() {
+        fun box(l: Int, t: Int, r: Int, b: Int, text: String? = null, description: String? = null, click: Boolean = false) =
+            ScreenNode(text, description, null, null, Bounds(l, t, r, b), click, false, false)
+        val nodes = listOf(
+            box(670, 425, 975, 927, description = "Menu", click = true), box(706, 741, 939, 875, "Menu"),
+            box(151, 289, 339, 425, click = true), box(193, 326, 296, 388, "Menu", "Menu"),
+        )
+        assertEquals(326, NodeMatcher.findClearly("menu", nodes)?.bounds?.top)
+        assertEquals("Menu", nodes[3].label)
+    }
+
     @Test fun aRowThatFlipsAsAWholeIsASwitch() {
         val row = ScreenNode(null, null, null, null, Bounds(0, 0, 1000, 140), true, false, false)
         val switch = ScreenNode("Dark mode", null, null, null, Bounds(850, 40, 950, 100), false, false, false, checkable = true)

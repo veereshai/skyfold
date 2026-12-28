@@ -21,8 +21,8 @@ data class ScreenNode(
     /** A switch, checkbox or radio button: tapping it changes something right away. */
     val checkable: Boolean = false,
 ) {
-    /** Text a person would read for this node. */
-    val label: String get() = listOfNotNull(text, description).joinToString(" ").trim()
+    /** Text a person would read for this node. Apps often give the same words as text and as description. */
+    val label: String get() = listOfNotNull(text, description).map { it.trim() }.distinctBy { it.lowercase() }.joinToString(" ").trim()
 }
 
 /** All on-screen text joined, used by the safety check. */
@@ -110,12 +110,18 @@ object NodeMatcher {
         val q = Text.normalize(target)
         if (q.isEmpty()) return null
         val candidates = nodes.filter { it.label.isNotBlank() && it.bounds.area > 0 }
+        val buttons = nodes.filter { it.clickable }
+        // A tab or a row is usually a clickable box around plain text. Not much bigger, though, or it's a card or a page.
+        fun ScreenNode.isButton() = clickable || buttons.any {
+            it.bounds.contains(bounds.centerX.toFloat(), bounds.centerY.toFloat()) && it.bounds.bottom - it.bounds.top <= 3 * (bounds.bottom - bounds.top)
+        }
         val scored = candidates.mapNotNull { node ->
             val s = Text.matchScore(q, Text.normalize(node.label))
             // A settings row and the switch on it often share a name. The row is the safe one to mean.
-            if (s <= 0.0) null else node to s + if (node.checkable) -0.03 else if (node.clickable) 0.05 else 0.0
+            if (s <= 0.0) null else node to s + if (node.checkable) -0.03 else if (node.isButton()) 0.05 else 0.0
         }
-        val best = scored.maxByOrNull { it.second } ?: return null
+        // With equal names, the higher one: tabs are above what they show.
+        val best = scored.maxWithOrNull(compareBy({ it.second }, { -it.first.bounds.top })) ?: return null
         return if (best.second >= atLeast) best.first else null
     }
 
