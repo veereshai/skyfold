@@ -36,7 +36,11 @@ class Screenshot(
     val screenHeight: Int,
     val page: String?,
     val nodes: List<ScreenNode>,
-)
+) {
+    /** Only says yes on pages with enough readable content to tell. */
+    fun sameAs(other: Screenshot): Boolean =
+        page == other.page && nodes == other.nodes && nodes.count { it.label.isNotBlank() } >= 5
+}
 
 /** Everything SkyFold does to the phone goes through here, via the accessibility service. */
 class PhoneControl(private val service: AccessibilityService) {
@@ -173,10 +177,7 @@ class PhoneControl(private val service: AccessibilityService) {
                         val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
                         hw.recycle()
                         result.hardwareBuffer.close()
-                        val small = if (scale < 1f) {
-                            Bitmap.createScaledBitmap(soft, (w * scale).toInt(), (h * scale).toInt(), true)
-                                .also { soft.recycle() }
-                        } else soft
+                        val small = shrink(soft, (w * scale).toInt(), (h * scale).toInt())
                         val bytes = ByteArrayOutputStream().use { os ->
                             small.compress(Bitmap.CompressFormat.JPEG, quality, os)
                             os.toByteArray()
@@ -191,6 +192,18 @@ class PhoneControl(private val service: AccessibilityService) {
                 },
             )
         }
+    }
+
+    /** Halves the picture until it's close. Shrinking it a lot in one go skips pixels and ruins small text. */
+    private fun shrink(from: Bitmap, width: Int, height: Int): Bitmap {
+        var b = from
+        while (b.width > width) {
+            val halve = b.width >= width * 2
+            val next = Bitmap.createScaledBitmap(b, if (halve) b.width / 2 else width, if (halve) b.height / 2 else height, true)
+            b.recycle()
+            b = next
+        }
+        return b
     }
 
     /** Waits until the screen has reacted to the last action and stopped changing, or [maxMs] passes. */
@@ -272,6 +285,9 @@ class PhoneControl(private val service: AccessibilityService) {
     fun launch(packageName: String): Boolean {
         val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        // Settings reopens on whatever page was left open. Go to its main list, where "tap Display" makes sense.
+        // Other apps keep their place, because clearing them could lose something.
+        if (packageName == "com.android.settings") intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
         acting()
         service.startActivity(intent)
         return true

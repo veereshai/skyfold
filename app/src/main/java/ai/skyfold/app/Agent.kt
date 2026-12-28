@@ -11,8 +11,10 @@ import ai.skyfold.core.NodeMatcher
 import ai.skyfold.core.Prompts
 import ai.skyfold.core.Route
 import ai.skyfold.core.SafetyPolicy
+import ai.skyfold.core.TapAim
 import ai.skyfold.core.Verdict
 import ai.skyfold.core.allText
+import ai.skyfold.core.at
 import ai.skyfold.core.sameTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -250,9 +252,17 @@ class Agent(
         val history = (recentContext() + done).toMutableList()
         var parseFailures = 0
         var changes = 0
+        var stuck = 0
+        var last: Screenshot? = null
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
             val shot = phone.screenshot(maxSide = settings.screenshotSize)
+            if (last != null && !phone.reacted() && shot.sameAs(last)) {
+                note("step $step: the last action changed nothing")
+                if (++stuck >= 3) return failed("I'm stuck on this screen, so I stopped.")
+                history[history.lastIndex] += " Nothing on the screen changed."
+            } else stuck = 0
+            last = null
             val prompt = Prompts.user(task, history)
             val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking)
             note("step $step: ${reply.timing()}")
@@ -263,7 +273,7 @@ class Agent(
                 if (++parseFailures >= 2) throw e
                 continue
             }
-            note("step $step: ${parsed.action}")
+            note("step $step: ${parsed.action} | ${parsed.summary}")
             val action = parsed.action
             when (action) {
                 is Action.Answer -> {
@@ -277,7 +287,7 @@ class Agent(
                     speaker.say(msg)
                     return if (action.complete) parsed.summary.ifBlank { "Done." } else null
                 }
-                else -> when (perform(action, shot)) {
+                else -> when (perform(action, shot, parsed.summary)) {
                     Outcome.DONE -> changes = 0
                     Outcome.STOP -> return null
                     Outcome.SCREEN_CHANGED -> {
@@ -289,6 +299,7 @@ class Agent(
                 }
             }
             history += parsed.summary.ifBlank { describe(action) }
+            if (action !is Action.Wait) last = shot
             phone.waitForIdle()
         }
         _status.value = "Stopped after ${settings.maxSteps} steps"
@@ -302,7 +313,7 @@ class Agent(
      * Runs one model action through the safety policy, but only if the screen still shows what the model saw.
      * That is checked again after the safety question, which can take a while.
      */
-    private suspend fun perform(action: Action, shot: Screenshot): Outcome {
+    private suspend fun perform(action: Action, shot: Screenshot, summary: String): Outcome {
         val w = shot.screenWidth
         val h = shot.screenHeight
         val screenText = { phone.nodes().allText() }
@@ -314,7 +325,11 @@ class Agent(
                     is Action.LongPress -> action.at
                     else -> error("unreachable")
                 }
-                val at = p.toPixels(w, h)
+                val aim = p.toPixels(w, h)
+                val at = TapAim.correct(summary, aim.first, aim.second, shot.nodes, w, h)?.let { named ->
+                    note("aimed at \"${shot.nodes.at(aim.first, aim.second)?.label?.take(40)}\", moved to \"${named.label.take(40)}\"")
+                    named.bounds.centerX.toFloat() to named.bounds.centerY.toFloat()
+                } ?: aim
                 val (x, y) = at
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return Outcome.STOP

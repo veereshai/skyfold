@@ -151,6 +151,37 @@ class MatcherTest {
     }
 }
 
+class TapAimTest {
+    /** Samsung's Settings list as the Fold shows it: a clickable box per row, with a title and a subtitle inside. */
+    private fun row(title: String, subtitle: String, top: Int) = listOf(
+        ScreenNode(null, null, null, null, Bounds(40, top, 900, top + 140), true, false, false),
+        ScreenNode(title, null, null, null, Bounds(140, top + 20, 500, top + 70), false, false, false),
+        ScreenNode(subtitle, null, null, null, Bounds(140, top + 75, 800, top + 120), false, false, false),
+    )
+    private val list = listOf(
+        ScreenNode("Settings", null, null, null, Bounds(40, 60, 400, 130), false, false, false),
+        ScreenNode(null, null, null, null, Bounds(0, 0, 2160, 1856), true, false, true),
+    ) + row("Software update", "Download and install", 1100) + row("Tips and user guide", "Useful tips, new features", 1250) +
+        row("About phone", "Status, legal information, phone name", 1400) + row("Developer options", "Developer options", 1550)
+
+    private fun aim(summary: String, x: Float, y: Float) = TapAim.correct(summary, x, y, list, 2160, 1856)?.text
+
+    @Test fun movesANearMissToTheRowTheModelNamed() {
+        assertEquals("About phone", aim("Tap 'About phone' to find the Android version.", 300f, 1355f))
+    }
+
+    @Test fun leavesGoodTapsAlone() {
+        assertNull(aim("Tap 'About phone' to find the Android version.", 300f, 1500f)) // on the row, off the words
+    }
+
+    @Test fun leavesUnclearOnesAlone() {
+        assertNull(aim("Software update is visible, but About phone is a better match.", 300f, 1355f)) // names two rows
+        assertNull(aim("Open this row.", 300f, 1355f)) // names none
+        assertNull(aim("Tap 'About phone'.", 300f, 400f)) // too far off to be a near miss
+        assertNull(aim("In Settings, open the menu.", 300f, 200f)) // a page title isn't a button
+    }
+}
+
 class SettlingTest {
     @Test fun aQuietScreenRightAfterATapIsNotDone() {
         // The bug on the Fold: the last change was long ago, and the tap hadn't taken effect yet.

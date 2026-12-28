@@ -63,6 +63,8 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
 
 - `scripts/tune.sh` finds the fastest settings that are also correct (add `--gpu` to try the GPU for images).
 - `scripts/bench.sh "Open the first restaurant"` times one step on the phone's current screen and shows the model's answer.
+  `scripts/bench.sh --sizes 'Tap "Display"' 'Tap "Battery"'` checks whether bigger screenshots aim better, and marks the
+  taps on pictures in `captures/`.
 - The app's *Recent activity* list shows the same timings for every real step.
 
 On a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7 to 9 s with images on the
