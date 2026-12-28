@@ -17,6 +17,7 @@
 #   FOREGROUND=1          run attached, to read errors while debugging
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/device.sh"
 [ -f "$HERE/server.env" ] && . "$HERE/server.env"
 QUANT="${QUANT-Q4_0}"
 DEVICE="${DEVICE-HTP0}"

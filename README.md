@@ -65,6 +65,8 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
 
 1. **Phone:** Settings > About phone > Software information > tap *Build number* 7 times. Then Settings >
    Developer options > turn on *USB debugging*. Plug in and accept the prompt. `adb devices` should list it.
+   The scripts only talk to a Fold (model `SM-F…`) and leave other Android devices alone. For another phone, set
+   `PHONE_MODEL` or `ANDROID_SERIAL`.
 2. **Model and runtime:** `scripts/setup_phone.sh` builds llama.cpp with the Hexagon NPU backend, downloads
    Sico-GUI-4B (f16 and vision projector), quantises it to Q4_0 and pushes everything to `/data/local/tmp`.
    About 8.5 GB download, about 3.3 GB on the phone.

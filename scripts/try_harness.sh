@@ -2,6 +2,7 @@
 # Optional sanity check before installing the app: drive the phone from your computer with
 # Microsoft's own Sico-GUI harness, talking to llama-server on the phone through adb forward.
 set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/device.sh"
 TASK="${1:-Open the Camera app}"
 WORK="$(mktemp -d)"
 git clone --depth 1 https://github.com/microsoft/Sico "$WORK/sico"

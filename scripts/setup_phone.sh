@@ -10,7 +10,7 @@ HF="https://huggingface.co/mradermacher/Sico-GUI-4B-GGUF/resolve/main"
 PHONE_DIR=/data/local/tmp
 QUANT="${QUANT:-Q4_0}"   # the Hexagon backend's documented examples all use Q4_0
 
-adb get-state >/dev/null || { echo "No phone found. Turn on USB debugging and run 'adb devices'."; exit 1; }
+. "$ROOT/scripts/device.sh"
 
 echo "== 1/4 Getting llama.cpp"
 [ -d "$LLAMA/.git" ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp "$LLAMA"
