@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 QUANT="${QUANT-Q4_0}"
 DEVICE="${DEVICE-HTP0}"
 VISION_DEVICE="${VISION_DEVICE-HTP0}"
-# Don't leave this to llama.cpp: the NPU doesn't report its memory, so "auto" won't put any layers on it.
+# Don't leave this to llama.cpp: the NPU doesn't report its memory, and with "auto" the model wrote nonsense on the Fold.
 NGL="${NGL-99}"
 # llama.cpp issue 32994: Qwen3.5-based models like Sico-GUI can write garbage on this chip with shared host buffers.
 HEX_ENV="${HEX_ENV-GGML_HEXAGON_HOSTBUF=0}"

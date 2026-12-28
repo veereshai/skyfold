@@ -65,13 +65,13 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
 - `scripts/bench.sh "Open the first restaurant"` times one step on the phone's current screen and shows the model's answer.
 - The app's *Recent activity* list shows the same timings for every real step.
 
-On a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7.3 s with images on the
-CPU and 17.7 s on the CPU alone. All of them tapped the right things on the drawn test screen.
+On a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7 to 9 s with images on the
+CPU and 18 s on the CPU alone. All of them tapped the right things on the drawn test screen, 5 out of 5.
 
-- `start_server.sh` puts every model layer on the NPU itself (`-ngl 99`). The NPU doesn't report its memory to llama.cpp, so
-  llama.cpp's automatic choice skips it.
-- We set `GGML_HEXAGON_HOSTBUF=0` because Qwen3.5-based models like Sico-GUI can write garbage on this chip without it
-  ([32994](https://github.com/ggml-org/llama.cpp/issues/32994)). It costs no speed.
+- **Keep `-ngl 99`**, which puts every model layer on the NPU. The NPU doesn't report its memory, so llama.cpp's automatic
+  choice goes wrong: with it, the same model wrote nonsense, got no taps right and took 26 s per step.
+- `GGML_HEXAGON_HOSTBUF=0` is a precaution. Others report that Qwen3.5-based models like Sico-GUI write garbage on this chip
+  without it ([32994](https://github.com/ggml-org/llama.cpp/issues/32994)). On our Fold it made no difference to accuracy.
 - The NPU can garble tall images on an older chip ([31104](https://github.com/ggml-org/llama.cpp/issues/31104)). If taps land
   in the wrong place, try `VISION_DEVICE=none scripts/start_server.sh`.
 
