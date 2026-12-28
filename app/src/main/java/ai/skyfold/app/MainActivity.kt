@@ -72,8 +72,8 @@ class MainActivity : Activity() {
         col.addView(button("Run command") {
             val svc = SkyFoldService.instance
             if (svc == null) state.text = "Turn on the accessibility service first." else {
-                svc.agent.run(cmd.text.toString())
                 moveTaskToBack(true)
+                svc.agent.run(cmd.text.toString())
             }
         })
         col.addView(button("Stop") { SkyFoldService.instance?.agent?.stop() })

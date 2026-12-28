@@ -2,7 +2,6 @@ package ai.skyfold.app
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 
 /** The accessibility service: owns the agent and the floating mic button. */
@@ -25,7 +24,10 @@ class SkyFoldService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (::phone.isInitialized) {
-            phone.lastEventAt = SystemClock.uptimeMillis()
+            // Our own bubble changes its text while we work. That isn't the phone reacting.
+            if (event.packageName?.toString() != packageName) {
+                phone.onScreenEvent(event.eventTime, event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+            }
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.packageName == "com.android.vending"
             ) phone.invalidateAppCache()

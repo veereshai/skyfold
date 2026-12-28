@@ -13,12 +13,14 @@ import ai.skyfold.core.Route
 import ai.skyfold.core.SafetyPolicy
 import ai.skyfold.core.Verdict
 import ai.skyfold.core.allText
+import ai.skyfold.core.sameTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -72,11 +74,18 @@ class Agent(
         }
     }
 
-    /** Run a typed or spoken command. */
+    /** Runs a command typed on SkyFold's own screen, once that screen is out of the way. */
     fun run(command: String) {
         note("typed: '$command'")
         job?.cancel()
-        job = scope.launch { execute(command) }
+        job = scope.launch {
+            if (!phone.waitForOwnScreenToLeave()) {
+                note("not run: SkyFold's own screen is still in front")
+                _status.value = "Leave this screen first, then try again"
+                return@launch
+            }
+            execute(command)
+        }
     }
 
     /** Cancels whatever is running before its next action. */
@@ -192,8 +201,23 @@ class Agent(
         val nodes = phone.nodes()
         val node = NodeMatcher.find(target, nodes) ?: return runModel(command)
         if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText(), phone.onHomeScreen()))) return null
-        phone.tap(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat())
-        return "Tapped \"${node.label.take(60)}\"."
+        val x = node.bounds.centerX.toFloat()
+        val y = node.bounds.centerY.toFloat()
+        val name = node.label.take(60)
+        // The safety question can take a while, and the screen may have moved on.
+        if (!sameTarget(nodes, phone.nodes(), x, y)) return failed("The screen changed, so I didn't tap $name.")
+        phone.tap(x, y)
+        phone.waitForIdle()
+        if (!phone.reacted()) return failed("I tapped $name, but nothing seems to have changed.")
+        return "Tapped \"$name\"."
+    }
+
+    /** Tells the user why a command wasn't finished. */
+    private fun failed(reason: String): String? {
+        note(reason)
+        _status.value = reason
+        speaker.say(reason)
+        return null
     }
 
     private suspend fun type(text: String, command: String): String? {
@@ -225,6 +249,7 @@ class Agent(
         }
         val history = (recentContext() + done).toMutableList()
         var parseFailures = 0
+        var changes = 0
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
             val shot = phone.screenshot(maxSide = settings.screenshotSize)
@@ -252,7 +277,16 @@ class Agent(
                     speaker.say(msg)
                     return if (action.complete) parsed.summary.ifBlank { "Done." } else null
                 }
-                else -> if (!perform(action, shot)) return null
+                else -> when (perform(action, shot)) {
+                    Outcome.DONE -> changes = 0
+                    Outcome.STOP -> return null
+                    Outcome.SCREEN_CHANGED -> {
+                        note("step $step: the screen changed while the model was thinking, looking again")
+                        if (++changes >= 3) return failed("The screen keeps changing, so I stopped.")
+                        phone.waitForIdle()
+                        continue
+                    }
+                }
             }
             history += parsed.summary.ifBlank { describe(action) }
             phone.waitForIdle()
@@ -262,8 +296,13 @@ class Agent(
         return null
     }
 
-    /** Runs one model action through the safety policy. Returns false to end the task. */
-    private suspend fun perform(action: Action, shot: Screenshot): Boolean {
+    private enum class Outcome { DONE, SCREEN_CHANGED, STOP }
+
+    /**
+     * Runs one model action through the safety policy, but only if the screen still shows what the model saw.
+     * That is checked again after the safety question, which can take a while.
+     */
+    private suspend fun perform(action: Action, shot: Screenshot): Outcome {
         val w = shot.screenWidth
         val h = shot.screenHeight
         val screenText = { phone.nodes().allText() }
@@ -275,8 +314,11 @@ class Agent(
                     is Action.LongPress -> action.at
                     else -> error("unreachable")
                 }
-                val (x, y) = p.toPixels(w, h)
-                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return false
+                val at = p.toPixels(w, h)
+                val (x, y) = at
+                if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
+                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return Outcome.STOP
+                if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 when (action) {
                     is Action.Click -> phone.tap(x, y)
                     is Action.DoubleTap -> phone.doubleTap(x, y)
@@ -284,22 +326,29 @@ class Agent(
                 }
             }
             is Action.Drag -> {
-                val (x1, y1) = action.from.toPixels(w, h)
+                val from = action.from.toPixels(w, h)
+                val (x1, y1) = from
                 val (x2, y2) = action.to.toPixels(w, h)
+                if (phone.changedSince(shot, from)) return Outcome.SCREEN_CHANGED
                 phone.drag(x1, y1, x2, y2)
             }
             is Action.InputText -> {
-                if (!allowed(SafetyPolicy.checkType(phone.focusedFieldLabel(), screenText()))) return false
+                if (phone.changedSince(shot)) return Outcome.SCREEN_CHANGED
+                if (!allowed(SafetyPolicy.checkType(phone.focusedFieldLabel(), screenText()))) return Outcome.STOP
+                if (phone.changedSince(shot)) return Outcome.SCREEN_CHANGED
                 phone.inputText(action.text)
             }
             is Action.Scroll -> phone.scroll(action.direction)
-            Action.NavigateBack -> phone.back()
+            Action.NavigateBack -> if (phone.changedSince(shot)) return Outcome.SCREEN_CHANGED else phone.back()
             Action.NavigateHome -> phone.home()
-            Action.KeyboardEnter -> if (!pressEnter()) return false
-            Action.Wait -> phone.waitForIdle(maxMs = 1500)
+            Action.KeyboardEnter -> {
+                if (phone.changedSince(shot)) return Outcome.SCREEN_CHANGED
+                if (!pressEnter()) return Outcome.STOP
+            }
+            Action.Wait -> delay(1000)
             is Action.Answer, is Action.Status -> Unit
         }
-        return true
+        return Outcome.DONE
     }
 
     /** Applies a safety verdict. Confirm means: say the question, listen for a spoken yes. */

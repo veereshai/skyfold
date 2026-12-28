@@ -18,18 +18,43 @@ import ai.skyfold.core.Bounds
 import ai.skyfold.core.InstalledApp
 import ai.skyfold.core.ScreenNode
 import ai.skyfold.core.ScrollDirection
+import ai.skyfold.core.Settling
+import ai.skyfold.core.at
+import ai.skyfold.core.sameTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 
-/** A screenshot ready for the model, plus the real screen size it maps back to. */
-class Screenshot(val jpeg: ByteArray, val screenWidth: Int, val screenHeight: Int)
+/**
+ * A screenshot ready for the model, plus the real screen size it maps back to.
+ * [page] and [nodes] say what was on the screen, to notice if it changes while the model thinks.
+ */
+class Screenshot(
+    val jpeg: ByteArray,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val page: String?,
+    val nodes: List<ScreenNode>,
+)
 
 /** Everything SkyFold does to the phone goes through here, via the accessibility service. */
 class PhoneControl(private val service: AccessibilityService) {
 
-    @Volatile var lastEventAt: Long = 0L
+    @Volatile private var lastEventAt = 0L
+    @Volatile private var lastPageAt = 0L
+    @Volatile private var actedAt = 0L
+
+    /** Called for every change on the screen, with the time it happened. */
+    fun onScreenEvent(at: Long, newPage: Boolean) {
+        lastEventAt = at
+        if (newPage) lastPageAt = at
+    }
+
+    /** Whether anything on the screen has changed since the last action. */
+    fun reacted(): Boolean = lastEventAt > actedAt
+
+    private fun acting() { actedAt = SystemClock.uptimeMillis() }
     private var appCache: List<InstalledApp>? = null
 
     // ---- Reading the screen ----
@@ -39,9 +64,10 @@ class PhoneControl(private val service: AccessibilityService) {
 
     private fun snapshot(): List<Pair<ScreenNode, AccessibilityNodeInfo>> {
         val out = ArrayList<Pair<ScreenNode, AccessibilityNodeInfo>>(256)
-        // Skip our own mic bubble: it repeats the command, so "tap settings" would match itself.
+        // Skip our own bubble and app: they repeat the command, so "tap settings" would match itself.
         val roots = service.windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
             .mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+            .filter { it.packageName?.toString() != service.packageName }
         val rect = Rect()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             if (depth > 60 || out.size > 2000) return
@@ -65,9 +91,26 @@ class PhoneControl(private val service: AccessibilityService) {
     }
 
     /** Label of the smallest labelled node under a pixel, for the safety check. */
-    fun labelAt(x: Float, y: Float): String? =
-        nodes().filter { it.bounds.contains(x, y) && it.label.isNotBlank() }
-            .minByOrNull { it.bounds.area }?.label
+    fun labelAt(x: Float, y: Float): String? = nodes().at(x, y)?.label
+
+    /** Identifies the page in front. Every new page or dialog gets its own window id. */
+    private fun page(): String? = service.rootInActiveWindow?.let { "${it.packageName}/${it.windowId}" }
+
+    /** Whether the page, or the thing at [at] on it, is different from when [shot] was taken. */
+    fun changedSince(shot: Screenshot, at: Pair<Float, Float>? = null): Boolean =
+        page() != shot.page || (at != null && !sameTarget(shot.nodes, nodes(), at.first, at.second))
+
+    /** Waits for SkyFold's own screen to get out of the way. Returns false if it's still in front. */
+    suspend fun waitForOwnScreenToLeave(maxMs: Long = 3000): Boolean {
+        acting() // whatever is behind it now has to appear and settle
+        val end = SystemClock.uptimeMillis() + maxMs
+        while (service.rootInActiveWindow?.packageName?.toString().let { it == null || it == service.packageName }) {
+            if (SystemClock.uptimeMillis() >= end) return false
+            delay(50)
+        }
+        waitForIdle()
+        return true
+    }
 
     /** True when the launcher is in front, where payment app names are only icons. */
     fun onHomeScreen(): Boolean {
@@ -108,8 +151,11 @@ class PhoneControl(private val service: AccessibilityService) {
         } + ")",
     )
 
-    private suspend fun screenshotOnce(maxSide: Int, quality: Int): Screenshot =
-        suspendCancellableCoroutine { cont ->
+    private suspend fun screenshotOnce(maxSide: Int, quality: Int): Screenshot {
+        // Read these before the picture: if the page changes in between, it counts as changed.
+        val page = page()
+        val nodes = nodes()
+        return suspendCancellableCoroutine { cont ->
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 service.mainExecutor,
@@ -136,7 +182,7 @@ class PhoneControl(private val service: AccessibilityService) {
                             os.toByteArray()
                         }
                         small.recycle()
-                        cont.resume(Screenshot(bytes, w, h))
+                        cont.resume(Screenshot(bytes, w, h, page, nodes))
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -145,14 +191,15 @@ class PhoneControl(private val service: AccessibilityService) {
                 },
             )
         }
+    }
 
-    /** Waits until the screen stops changing (or [maxMs] passes). Faster than a fixed sleep. */
-    suspend fun waitForIdle(quietMs: Long = 250, maxMs: Long = 2500) {
+    /** Waits until the screen has reacted to the last action and stopped changing, or [maxMs] passes. */
+    suspend fun waitForIdle(maxMs: Long = 3000) {
         val start = SystemClock.uptimeMillis()
-        delay(80)
-        while (SystemClock.uptimeMillis() - start < maxMs) {
-            if (SystemClock.uptimeMillis() - lastEventAt >= quietMs) return
-            delay(50)
+        while (true) {
+            val now = SystemClock.uptimeMillis()
+            if (now - start >= maxMs || Settling.isDone(now, actedAt, lastEventAt, lastPageAt)) return
+            delay(40)
         }
     }
 
@@ -182,9 +229,9 @@ class PhoneControl(private val service: AccessibilityService) {
         gesture(stroke(cx, cy, cx + dx * unit, cy + dy * unit, 0, 350))
     }
 
-    fun back() = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    fun back(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
 
-    fun home() = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+    fun home(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
 
     /** Types into the focused field, or the top-most text field if nothing has focus. */
     fun inputText(text: String): Boolean {
@@ -192,6 +239,7 @@ class PhoneControl(private val service: AccessibilityService) {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
+        acting()
         return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
@@ -204,8 +252,11 @@ class PhoneControl(private val service: AccessibilityService) {
         service.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
             ?: snapshot().filter { it.second.isEditable }.minByOrNull { it.first.bounds.top }?.second
 
-    fun pressEnter(): Boolean =
-        focusedField()?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) ?: false
+    fun pressEnter(): Boolean {
+        val field = focusedField() ?: return false
+        acting()
+        return field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    }
 
     fun installedApps(): List<InstalledApp> {
         appCache?.let { return it }
@@ -221,12 +272,14 @@ class PhoneControl(private val service: AccessibilityService) {
     fun launch(packageName: String): Boolean {
         val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        acting()
         service.startActivity(intent)
         return true
     }
 
     /** Opens Google Maps on a route, starting turn-by-turn if [start]. Falls back to any maps app. */
     fun navigate(destination: String, start: Boolean): Boolean {
+        acting()
         val q = Uri.encode(destination)
         val route = if (start) "google.navigation:q=$q" else "https://www.google.com/maps/dir/?api=1&destination=$q"
         val intents = listOf(
@@ -252,6 +305,7 @@ class PhoneControl(private val service: AccessibilityService) {
 
     private suspend fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean =
         suspendCancellableCoroutine { cont ->
+            acting()
             val g = GestureDescription.Builder().apply { strokes.forEach { addStroke(it) } }.build()
             val ok = service.dispatchGesture(
                 g,

@@ -3,6 +3,7 @@ package ai.skyfold.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -136,6 +137,39 @@ class MatcherTest {
         assertEquals("Search here", NodeMatcher.searchBox(listOf(chat, node("Search here", editable = true, top = 400)))?.text)
         assertEquals("Search", NodeMatcher.searchBox(listOf(chat, node("Search")))?.text)
         assertNull(NodeMatcher.searchBox(listOf(chat)))
+    }
+
+    @Test fun noticesWhenAnotherThingIsUnderTheTap() {
+        val page = ScreenNode("Settings", null, null, null, Bounds(0, 0, 100, 500), false, false, true)
+        val before = listOf(page, node("Battery, 73%", top = 100))
+        assertEquals("Battery, 73%", before.at(50f, 120f)?.text) // the row, not the page around it
+        assertTrue(sameTarget(before, listOf(page, node("Battery, 72%", top = 100)), 50f, 120f))
+        assertFalse(sameTarget(before, listOf(page, node("Usage since last charge", top = 100)), 50f, 120f))
+        assertFalse(sameTarget(before, listOf(page, node("Battery, 73%", top = 300)), 50f, 120f)) // it moved
+        assertFalse(sameTarget(before, emptyList(), 50f, 120f))
+        assertTrue(sameTarget(before, before, 900f, 900f)) // nothing there, before or now
+    }
+}
+
+class SettlingTest {
+    @Test fun aQuietScreenRightAfterATapIsNotDone() {
+        // The bug on the Fold: the last change was long ago, and the tap hadn't taken effect yet.
+        assertFalse(Settling.isDone(now = 10_100, actedAt = 10_000, lastEventAt = 5_000, lastPageAt = 5_000))
+        assertFalse(Settling.isDone(now = 10_900, actedAt = 10_000, lastEventAt = 5_000, lastPageAt = 5_000))
+    }
+
+    @Test fun waitsForThePageToOpenAndGoQuiet() {
+        assertFalse(Settling.isDone(now = 10_450, actedAt = 10_000, lastEventAt = 10_150, lastPageAt = 10_150)) // still opening
+        assertFalse(Settling.isDone(now = 10_800, actedAt = 10_000, lastEventAt = 10_700, lastPageAt = 10_150)) // still loading
+        assertTrue(Settling.isDone(now = 10_960, actedAt = 10_000, lastEventAt = 10_700, lastPageAt = 10_150))
+    }
+
+    @Test fun givesUpOnATapThatDoesNothing() {
+        assertTrue(Settling.isDone(now = 11_000, actedAt = 10_000, lastEventAt = 5_000, lastPageAt = 5_000))
+    }
+
+    @Test fun anIdleScreenIsDoneAtOnce() {
+        assertTrue(Settling.isDone(now = 60_000, actedAt = 10_000, lastEventAt = 11_000, lastPageAt = 10_500))
     }
 }
 

@@ -26,6 +26,32 @@ data class ScreenNode(
 /** All on-screen text joined, used by the safety check. */
 fun List<ScreenNode>.allText(): String = joinToString("\n") { it.label }.trim()
 
+/** The smallest labelled node under a pixel: what a person would say is there. */
+fun List<ScreenNode>.at(x: Float, y: Float): ScreenNode? =
+    filter { it.bounds.contains(x, y) && it.label.isNotBlank() }.minByOrNull { it.bounds.area }
+
+/** Whether the same thing is still under a pixel. Digits may differ, because clocks and counters tick. */
+fun sameTarget(before: List<ScreenNode>, now: List<ScreenNode>, x: Float, y: Float): Boolean {
+    fun what(nodes: List<ScreenNode>) = nodes.at(x, y)?.label?.replace(Regex("\\d+"), "#")
+    return what(before) == what(now)
+}
+
+/** Decides when the screen has finished reacting to the last thing we did. Times are in milliseconds. */
+object Settling {
+    /** Apps take a moment to react, so a quiet screen right after a tap usually means "not yet". */
+    const val REACT_MS = 1000L
+    private const val AT_LEAST_MS = 400L
+    private const val QUIET_MS = 250L
+    /** A new page is announced before its opening animation has finished. */
+    private const val NEW_PAGE_MS = 500L
+
+    fun isDone(now: Long, actedAt: Long, lastEventAt: Long, lastPageAt: Long): Boolean {
+        val sinceAct = now - actedAt
+        if (sinceAct < AT_LEAST_MS || (lastEventAt <= actedAt && sinceAct < REACT_MS)) return false
+        return now - lastEventAt >= QUIET_MS && now - lastPageAt >= NEW_PAGE_MS
+    }
+}
+
 /** Finds the on-screen node a spoken target ("search", "the second result") most likely means. */
 object NodeMatcher {
     fun find(target: String, nodes: List<ScreenNode>): ScreenNode? {
