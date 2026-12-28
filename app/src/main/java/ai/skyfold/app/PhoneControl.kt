@@ -19,6 +19,7 @@ import ai.skyfold.core.InstalledApp
 import ai.skyfold.core.ScreenNode
 import ai.skyfold.core.ScrollDirection
 import ai.skyfold.core.Settling
+import ai.skyfold.core.Swipe
 import ai.skyfold.core.sameTarget
 import ai.skyfold.core.tapLabel
 import kotlinx.coroutines.delay
@@ -36,11 +37,7 @@ class Screenshot(
     val screenHeight: Int,
     val page: String?,
     val nodes: List<ScreenNode>,
-) {
-    /** Only says yes on pages with enough readable content to tell. */
-    fun sameAs(other: Screenshot): Boolean =
-        page == other.page && nodes == other.nodes && nodes.count { it.label.isNotBlank() } >= 5
-}
+)
 
 /** Everything SkyFold does to the phone goes through here, via the accessibility service. */
 class PhoneControl(private val service: AccessibilityService) {
@@ -103,6 +100,18 @@ class PhoneControl(private val service: AccessibilityService) {
     /** Whether the page, or the thing at [at] on it, is different from when [shot] was taken. */
     fun changedSince(shot: Screenshot, at: Pair<Float, Float>? = null): Boolean =
         page() != shot.page || (at != null && !sameTarget(shot.nodes, nodes(), at.first, at.second))
+
+    fun frontApp(): String? = service.rootInActiveWindow?.packageName?.toString()
+
+    /** What is on the screen, in words. The model easily mistakes one list for another once the title scrolls away. */
+    fun whereAmI(): String {
+        if (onHomeScreen()) return "You are on the home screen."
+        val app = frontApp()?.let { pkg ->
+            installedApps().firstOrNull { it.packageName == pkg }?.label
+        }?.let { "You are in the $it app, which is already open" } ?: "You are in an app"
+        val title = service.windows.firstOrNull { it.isActive }?.title?.toString()?.trim().orEmpty()
+        return if (title.isEmpty() || title.length > 60 || app.contains(title)) "$app." else "$app, on the page \"$title\"."
+    }
 
     /** Waits for SkyFold's own screen to get out of the way. Returns false if it's still in front. */
     suspend fun waitForOwnScreenToLeave(maxMs: Long = 3000): Boolean {
@@ -230,16 +239,12 @@ class PhoneControl(private val service: AccessibilityService) {
     /** Same mapping as Microsoft's harness: content moves opposite to the finger. */
     suspend fun scroll(direction: ScrollDirection) {
         val (w, h) = screenSize()
-        val cx = w / 2f
-        val cy = h / 2f
-        val unit = w / 10f
-        val (dx, dy) = when (direction) {
-            ScrollDirection.DOWN -> 0f to -4f
-            ScrollDirection.UP -> 0f to 4f
-            ScrollDirection.LEFT -> -2f to 0f
-            ScrollDirection.RIGHT -> 2f to 0f
-        }
-        gesture(stroke(cx, cy, cx + dx * unit, cy + dy * unit, 0, 350))
+        val keyboard = Rect()
+        service.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.getBoundsInScreen(keyboard)
+        // A floating keyboard, or just its toolbar, leaves enough of the screen free.
+        val bottom = if (keyboard.width() > w * 0.9 && keyboard.top in h / 4 until h) keyboard.top else h
+        val swipe = Swipe.forScroll(direction, Bounds(0, 0, w, bottom), nodes().filter { it.scrollable }.map { it.bounds })
+        gesture(stroke(swipe.x1, swipe.y1, swipe.x2, swipe.y2, 0, 350))
     }
 
     fun back(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }

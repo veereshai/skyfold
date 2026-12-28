@@ -198,6 +198,69 @@ class TapAimTest {
     }
 }
 
+class ProgressTest {
+    private fun text(label: String, top: Int, id: String? = null) =
+        ScreenNode(label, null, id, null, Bounds(40, top, 900, top + 100), true, false, false)
+    private fun page(clock: String, vararg rows: String) =
+        listOf(text(clock, 0, "com.android.systemui:id/clock"), ScreenNode(null, null, null, null, Bounds(0, 150, 1000, 1900), false, false, true)) +
+            rows.mapIndexed { i, r -> text(r, 200 + i * 200) }
+
+    @Test fun seesTheEndOfAList() {
+        val end = page("7:43", "Device care", "Apps", "About phone")
+        assertTrue(Progress.listStayed(end, page("7:44", "Device care", "Apps", "About phone")))
+        assertTrue(Progress.listStayed(end, page("7:43", "Device care", "Apps", "About phone") + text("Paste", 1000))) // a menu popped up
+        assertFalse(Progress.listStayed(page("7:43", "Display", "Battery", "Device care"), end))
+    }
+
+    @Test fun theClockIsNotProgress() {
+        val rows = arrayOf("Connections", "Display", "Battery", "Device care", "Apps")
+        assertTrue(Progress.sameScreen(page("7:43", *rows), page("7:44", *rows)))
+        assertFalse(Progress.sameScreen(page("7:43", *rows), page("7:43", *rows.reversedArray())))
+        assertFalse(Progress.sameScreen(page("7:43"), page("7:43"))) // nothing to read, so no way to tell
+    }
+
+    @Test fun spotsTheSameTapOnTheSameScreen() {
+        fun key(y: Double, vararg rows: String) =
+            Progress.key(Action.Click(NormPoint(389.0, y)), page("7:43", *rows, "Clock", "Camera", "Phone"), 1000, 2000)
+        assertEquals(key(120.0, "Settings", "Maps"), key(125.0, "Settings", "Maps")) // slightly different spot, same button
+        assertTrue(key(120.0, "Settings", "Maps") != key(220.0, "Settings", "Maps"))
+        assertTrue(key(120.0, "Add", "1 item") != key(120.0, "Add", "2 items")) // tapping + again is progress
+        assertNull(Progress.key(Action.NavigateBack, page("7:43", "Score"), 1000, 2000)) // a game: can't tell
+    }
+}
+
+class SwipeTest {
+    private val screen = Bounds(0, 0, 2160, 1972)
+
+    @Test fun scrollsLikeTheHarnessOnAFullPage() {
+        val s = Swipe.forScroll(ScrollDirection.DOWN, screen, listOf(Bounds(0, 200, 2160, 1972)))
+        assertEquals(864f, s.y1 - s.y2, 1f) // 40% of the width, finger moving up
+        assertEquals(1080f, s.x1)
+    }
+
+    @Test fun staysInTheListAboveTheKeyboard() {
+        val list = Bounds(0, 420, 2160, 1972)
+        val s = Swipe.forScroll(ScrollDirection.DOWN, Bounds(0, 0, 2160, 1100), listOf(list))
+        assertTrue(s.y1 < 1100 && s.y2 > 420, "$s")
+        assertTrue(s.y1 > s.y2)
+    }
+
+    @Test fun ignoresTinyLists() {
+        val chips = Bounds(0, 100, 2160, 180)
+        assertEquals(Swipe.forScroll(ScrollDirection.UP, screen, emptyList()), Swipe.forScroll(ScrollDirection.UP, screen, listOf(chips)))
+    }
+}
+
+class AppTipsTest {
+    @Test fun onlyWhenTheTaskIsAboutIt() {
+        val s = "com.android.settings"
+        assertEquals(1, AppTips.forTask(s, "tell me how much storage is free").size)
+        assertEquals(1, AppTips.forTask(s, "tell me the Android version").size)
+        assertEquals(0, AppTips.forTask(s, "find the battery percentage").size)
+        assertEquals(0, AppTips.forTask("com.whatsapp", "how much storage is free").size)
+    }
+}
+
 class SettlingTest {
     @Test fun aQuietScreenRightAfterATapIsNotDone() {
         // The bug on the Fold: the last change was long ago, and the tap hadn't taken effect yet.

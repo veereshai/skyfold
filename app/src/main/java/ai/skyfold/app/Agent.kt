@@ -6,8 +6,10 @@ import ai.skyfold.core.Action
 import ai.skyfold.core.ActionParseException
 import ai.skyfold.core.ActionParser
 import ai.skyfold.core.AppMatcher
+import ai.skyfold.core.AppTips
 import ai.skyfold.core.CommandRouter
 import ai.skyfold.core.NodeMatcher
+import ai.skyfold.core.Progress
 import ai.skyfold.core.Prompts
 import ai.skyfold.core.Route
 import ai.skyfold.core.SafetyPolicy
@@ -181,7 +183,7 @@ class Agent(
         val app = AppMatcher.best(r.appName, phone.installedApps())
         if (app == null || !phone.launch(app.packageName)) return runModel(command)
         _status.value = "Opened ${app.label}"
-        val opened = "Opened ${app.label}."
+        val opened = "Opened ${app.label}, as asked."
         val rest = r.rest ?: return opened
         phone.waitForIdle(maxMs = 3000)
         val next = CommandRouter.route(rest)
@@ -253,17 +255,28 @@ class Agent(
         var parseFailures = 0
         var changes = 0
         var stuck = 0
-        var last: Screenshot? = null
+        var last: Pair<Action, Screenshot>? = null
+        val tried = HashMap<String, Int>()
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
             val shot = phone.screenshot(maxSide = settings.screenshotSize)
-            if (last != null && !phone.reacted() && shot.sameAs(last)) {
+            val nothing = last?.let { (did, before) ->
+                when {
+                    did is Action.Scroll && Progress.listStayed(before.nodes, shot.nodes) ->
+                        "The list didn't move, so this is its end. Open a row you can see, or use search."
+                    !phone.reacted() && before.page == shot.page && Progress.sameScreen(before.nodes, shot.nodes) ->
+                        "Nothing on the screen changed."
+                    else -> null
+                }
+            }
+            if (nothing != null) {
                 note("step $step: the last action changed nothing")
                 if (++stuck >= 3) return failed("I'm stuck on this screen, so I stopped.")
-                history[history.lastIndex] += " Nothing on the screen changed."
+                history[history.lastIndex] += " $nothing"
             } else stuck = 0
             last = null
-            val prompt = Prompts.user(task, history)
+            for (tip in AppTips.forTask(phone.frontApp(), task)) if (tip !in history) history += tip
+            val prompt = Prompts.user(task, history + phone.whereAmI())
             val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking)
             note("step $step: ${reply.timing()}")
             val parsed = try {
@@ -275,6 +288,17 @@ class Agent(
             }
             note("step $step: ${parsed.action} | ${parsed.summary}")
             val action = parsed.action
+            // Opening and closing the same thing over and over looks like progress from step to step, but isn't.
+            if (action !is Action.Scroll && action !is Action.Wait && action !is Action.Answer && action !is Action.Status) {
+                val times = Progress.key(action, shot.nodes, shot.screenWidth, shot.screenHeight)
+                    ?.let { tried.merge(it, 1, Int::plus) } ?: 0
+                if (times >= 3) {
+                    note("step $step: the same action on the same screen again ($times times), not doing it")
+                    if (times >= 4) return failed("I'm going in circles, so I stopped.")
+                    history += "You already tried this twice on this screen and it didn't help: ${parsed.summary} Do something else."
+                    continue
+                }
+            }
             when (action) {
                 is Action.Answer -> {
                     _status.value = action.text
@@ -299,7 +323,7 @@ class Agent(
                 }
             }
             history += parsed.summary.ifBlank { describe(action) }
-            if (action !is Action.Wait) last = shot
+            if (action !is Action.Wait) last = action to shot
             phone.waitForIdle()
         }
         _status.value = "Stopped after ${settings.maxSteps} steps"
