@@ -103,16 +103,22 @@ class Hud(private val service: AccessibilityService) {
         card.visibility = View.GONE
     }
 
-    /** Takes our drawings off the screen for a screenshot, so the model never sees them. */
+    /** Something else of ours to leave out of screenshots. The model once tapped our own mic button. */
+    var alsoHide: () -> View? = { null }
+
+    /** Takes everything of ours off the screen for a screenshot, so the model never sees it. */
     suspend fun <T> hiddenWhile(block: suspend () -> T): T {
+        val other = alsoHide()
         val drawn = card.visibility == View.VISIBLE || !marks.isEmpty
-        if (!drawn) return block()
-        root.visibility = View.INVISIBLE
+        if (!drawn && other == null) return block()
+        if (drawn) root.visibility = View.INVISIBLE
+        other?.alpha = 0f // still there for a tap that means "stop"
         try {
             delay(60) // a few frames, so the screen has really been redrawn without them
             return block()
         } finally {
             root.visibility = View.VISIBLE
+            other?.alpha = 1f
         }
     }
 }
@@ -206,7 +212,7 @@ private class Marks(context: Context, private val dp: Float) : View(context) {
     private fun drawCircle(canvas: Canvas, r: RectF) {
         canvas.drawArc(r, -100f, 360f * sweep, false, circlePaint)
         if (sweep < 1f) return
-        // The arrow comes from the side with more room, and the tag goes on the other one.
+        // The arrow comes from the side with more room. The tag is at its tail, so they only cover one place.
         val fromAbove = r.top > 110 * dp
         val x = r.centerX()
         val tip = if (fromAbove) r.top - 4 * dp else r.bottom + 4 * dp
@@ -214,7 +220,7 @@ private class Marks(context: Context, private val dp: Float) : View(context) {
         canvas.drawLine(x, tip + back * 32 * dp, x, tip, arrowPaint)
         canvas.drawLine(x - 10 * dp, tip + back * 12 * dp, x, tip, arrowPaint)
         canvas.drawLine(x + 10 * dp, tip + back * 12 * dp, x, tip, arrowPaint)
-        val tagY = if (fromAbove) r.bottom + 20 * dp else r.top - 20 * dp
+        val tagY = tip + back * 47 * dp
         canvas.drawRoundRect(x - 28 * dp, tagY - 13 * dp, x + 28 * dp, tagY + 13 * dp, 8 * dp, 8 * dp, tag)
         canvas.drawText("Here", x, tagY + 5 * dp, tagText)
     }

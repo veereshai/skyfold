@@ -48,8 +48,25 @@ fun List<ScreenNode>.tapLabel(x: Float, y: Float): String? {
 }
 
 /** Whether a tap here would flip a switch or tick a box. */
-fun List<ScreenNode>.isSwitch(x: Float, y: Float): Boolean =
-    filter { (it.clickable || it.checkable) && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }?.checkable == true
+fun List<ScreenNode>.isSwitch(x: Float, y: Float): Boolean {
+    val hit = filter { (it.clickable || it.checkable) && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area } ?: return false
+    if (hit.checkable) return true
+    // Some rows have a switch that can't be tapped by itself, because tapping anywhere on the row flips it.
+    return any {
+        it.checkable && !it.clickable && hit.bounds.contains(it.bounds.centerX.toFloat(), it.bounds.centerY.toFloat()) &&
+            hit.bounds.bottom - hit.bounds.top <= 3 * (it.bounds.bottom - it.bounds.top)
+    }
+}
+
+/** Anything bigger than this part of the screen is a page or a list, not a thing on it. */
+private const val PAGE = 0.25
+
+private fun List<ScreenNode>.things(width: Int, height: Int) =
+    filter { (it.label.isNotBlank() || it.clickable || it.checkable) && it.bounds.area in 1..(PAGE * width * height).toInt() }
+
+/** Whether the phone tells us nothing about what's here. Samsung's Settings leaves out some rows that have a switch. */
+fun List<ScreenNode>.isUnreadable(x: Float, y: Float, width: Int, height: Int): Boolean =
+    things(width, height).none { it.bounds.contains(x, y) }
 
 /** Whether the same thing is still under a pixel. Digits may differ, because clocks and counters tick. */
 fun sameTarget(before: List<ScreenNode>, now: List<ScreenNode>, x: Float, y: Float): Boolean {
@@ -99,8 +116,17 @@ object NodeMatcher {
      */
     fun item(number: Int, nodes: List<ScreenNode>, width: Int, height: Int): ScreenNode? {
         val page = Bounds(0, 0, width, height)
-        val list = nodes.filter { it.scrollable && it.bounds.area > page.area / 8 && it.bounds.bottom - it.bounds.top > height / 4 }
-            .maxByOrNull { it.bounds.area }?.bounds ?: page
+        // A page that scrolls can have the real list inside it, under a heading that isn't a result.
+        val lists = nodes.filter {
+            it.scrollable && it.bounds.area > page.area / 8 && it.bounds.bottom - it.bounds.top > height / 4 &&
+                it.className?.contains("Horizontal") != true
+        }.map { it.bounds }.distinct().sortedBy { it.area }
+        return lists.ifEmpty { listOf(page) }.firstNotNullOfOrNull { entries(it, nodes, page).ifEmpty { null } }?.getOrNull(number - 1)
+    }
+
+    private fun entries(list: Bounds, nodes: List<ScreenNode>, page: Bounds): List<ScreenNode> {
+        val width = page.right
+        val height = page.bottom
         // Without a list to go by, an entry only has to fill most of one half of a wide screen.
         val wide = (list.right - list.left) * if (list == page && width > height) 0.3 else 0.6
         fun ScreenNode.middle() = bounds.centerX.toFloat() to bounds.centerY.toFloat()
@@ -116,7 +142,7 @@ object NodeMatcher {
         val outer = entries.filter { e ->
             entries.none { o -> o !== e && o.bounds.area > e.bounds.area && e.middle().let { (x, y) -> o.bounds.contains(x, y) } }
         }
-        return outer.distinctBy { it.bounds }.sortedBy { it.bounds.top }.getOrNull(number - 1)
+        return outer.distinctBy { it.bounds }.sortedBy { it.bounds.top }
     }
 
     private fun isSearch(n: ScreenNode) =
@@ -140,8 +166,39 @@ object NodeMatcher {
     fun title(entry: ScreenNode, nodes: List<ScreenNode>): ScreenNode {
         fun ScreenNode.inside(b: Bounds) = b.contains(bounds.centerX.toFloat(), bounds.centerY.toFloat())
         val inner = nodes.filter { it.clickable && it.bounds.area < entry.bounds.area && it.inside(entry.bounds) }
-        return nodes.filter { n -> n.label.isNotBlank() && !n.clickable && n.inside(entry.bounds) && inner.none { n.inside(it.bounds) } }
-            .minByOrNull { it.bounds.top } ?: entry
+        return nodes.filter { n ->
+            n.label.isNotBlank() && !n.clickable && n.inside(entry.bounds) && inner.none { n.inside(it.bounds) } && !adMark.containsMatchIn(n.label)
+        }.minByOrNull { it.bounds.top } ?: entry
+    }
+
+    private val adMark = Regex("^(sponsored|promoted|ads?)\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * What to circle when the model points at [x], [y] for [target]. The whole line if the phone can read it, or the
+     * space between its neighbours if it can't. Null if something else is there, so the model is wrong.
+     */
+    fun spot(target: String, x: Float, y: Float, nodes: List<ScreenNode>, width: Int, height: Int): Bounds? {
+        val things = nodes.things(width, height)
+        val under = things.filter { it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }
+            ?: return gap(x, y, nodes, width, height) ?: Bounds(
+                (x - width * 0.08f).toInt(), (y - height * 0.025f).toInt(), (x + width * 0.08f).toInt(), (y + height * 0.025f).toInt(),
+            )
+        val line = line(under, nodes)
+        val words = things.filter { line.contains(it.bounds.centerX.toFloat(), it.bounds.centerY.toFloat()) }.flatMap { Text.tokens(it.label) }
+        // An icon without a name can be anything, so take the model's word for it.
+        return line.takeIf { words.isEmpty() || Text.tokens(target).any { it in words } }
+    }
+
+    /** The row-sized space around a point that has nothing readable in it. */
+    private fun gap(x: Float, y: Float, nodes: List<ScreenNode>, width: Int, height: Int): Bounds? {
+        val list = nodes.filter { it.scrollable && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }?.bounds ?: Bounds(0, 0, width, height)
+        val near = nodes.things(width, height).map { it.bounds }.filter { list.contains(it.centerX.toFloat(), it.centerY.toFloat()) }
+        val above = near.filter { it.bottom <= y }.maxOfOrNull { it.bottom } ?: return null
+        val below = near.filter { it.top >= y }.minOfOrNull { it.top } ?: return null
+        val tall = below - above
+        if (tall < height * 0.03 || tall > height * 0.15) return null
+        val margin = tall / 8 // the space between cards
+        return Bounds(near.minOf { it.left }, above + margin, near.maxOf { it.right }, below - margin)
     }
 
     /** The whole row or button a label belongs to: the smallest clickable box around it, if there is one. */

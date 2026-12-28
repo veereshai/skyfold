@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -93,7 +94,7 @@ class MicOverlay(private val service: AccessibilityService, private val agent: A
             if (homeY == null) homeY = params.y
             status?.visibility = View.GONE
             val size = 56 * dp
-            val clear = 64 * dp // room for the arrow and the "Here" tag
+            val clear = 78 * dp // room for the arrow and the "Here" tag
             if (params.y + size < target.top - clear || params.y > target.bottom + clear) return
             val screen = service.resources.displayMetrics.heightPixels
             val below = target.bottom + clear
@@ -101,6 +102,26 @@ class MicOverlay(private val service: AccessibilityService, private val agent: A
         }
         wm.updateViewLayout(view, params)
     }
+
+    /** Runs [touch] so that it reaches the app underneath, even where this button is. */
+    suspend fun letThrough(x: Float, y: Float, touch: suspend () -> Boolean): Boolean {
+        val view = root ?: return touch()
+        val at = IntArray(2).also(view::getLocationOnScreen)
+        if (x < at[0] - 8 || y < at[1] - 8 || x > at[0] + view.width + 8 || y > at[1] + view.height + 8) return touch()
+        val through = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        params.flags = params.flags or through
+        wm.updateViewLayout(view, params)
+        try {
+            delay(80) // until the window manager has taken note
+            return touch()
+        } finally {
+            params.flags = params.flags and through.inv()
+            root?.let { wm.updateViewLayout(it, params) }
+        }
+    }
+
+    /** The button and its bubble, to leave them out of screenshots. */
+    val view: View? get() = root
 
     private fun attachDragAndTap(v: View) {
         var downX = 0f

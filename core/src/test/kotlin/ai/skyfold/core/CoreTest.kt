@@ -117,7 +117,7 @@ class CommandRouterTest {
             "Next." to Route.Next,
             "Back." to Route.Back,
             "Show me the menu." to Route.Show("menu"),
-            "Which dish do you recommend?" to Route.Model("Which dish do you recommend"),
+            "Which dish do you recommend?" to Route.AskScreen("Which dish do you recommend?"),
             "Show me the screen timeout setting." to Route.Locate("screen timeout", open = true),
             "Where is NFC?" to Route.Locate("NFC", open = false),
             "Open the clock up and show me the world clock." to Route.OpenApp("the clock", "show me the world clock"),
@@ -129,9 +129,10 @@ class CommandRouterTest {
 
     @Test fun onlyGeneralQuestionsSkipTheScreen() {
         for (q in listOf("Who wrote Dune?", "how many ounces are in a pound", "What's the boiling point of water")) assertIs<Route.Ask>(CommandRouter.route(q), q)
-        for (q in listOf("what's the weather", "who sent me that message", "how much is the cheapest ramen", "what does this say", "when is my next alarm")) {
+        for (q in listOf("what's the weather", "who sent me that message", "when is my next alarm", "which of my apps are open")) {
             assertIs<Route.Model>(CommandRouter.route(q), q)
         }
+        for (q in listOf("how much is the cheapest ramen", "what does this say", "recommend a dish")) assertIs<Route.AskScreen>(CommandRouter.route(q), q)
     }
 
     @Test fun keepsNearbyPhrasesApart() {
@@ -150,7 +151,8 @@ class CommandRouterTest {
 
     @Test fun sendsQuestionsToTheModel() {
         val r = CommandRouter.route("what's the cheapest ramen on this menu?")
-        assertEquals(Route.Model("what's the cheapest ramen on this menu"), r)
+        assertEquals(Route.AskScreen("what's the cheapest ramen on this menu?"), r)
+        assertTrue(CommandRouter.isPart("photos") && !CommandRouter.isPart("my photos") && !CommandRouter.isPart("calendar"))
     }
 }
 
@@ -199,6 +201,60 @@ class MatcherTest {
         assertEquals(Bounds(20, 300, 880, 900), NodeMatcher.row(name, nodes + name))
         assertEquals("Photo 1 of 20", NodeMatcher.findClearly("photos", listOf(node("Photo 1 of 20"), node("Reviews")))?.text)
         assertNull(NodeMatcher.findClearly("photos", listOf(node("Reviews"))))
+    }
+
+    /** The Maps results page on the Fold: a scrolling page with a heading, and the list inside it. */
+    @Test fun aHeadingIsNotTheFirstResult() {
+        fun box(l: Int, t: Int, r: Int, b: Int, text: String? = null, click: Boolean = false, scroll: Boolean = false, type: String? = null) =
+            ScreenNode(text, null, null, type, Bounds(l, t, r, b), click, false, scroll)
+        val nodes = listOf(
+            box(-7, 1, 1240, 1971, click = true), box(-7, 1, 1240, 1971, scroll = true, type = "android.widget.ScrollView"),
+            box(-7, 726, 1062, 884, click = true), box(-7, 783, 787, 873, "Indian restaurants near me"),
+            box(-7, 884, 1240, 1971, scroll = true), box(-7, 884, 1240, 1010, scroll = true), box(459, 884, 714, 1010, "Open now", click = true),
+            box(-7, 1010, 1240, 1971, click = true), box(45, 1031, 1187, 1078, "Sponsored, About this ad"), box(224, 1031, 271, 1078, "About this ad", click = true),
+            box(45, 1089, 966, 1153, "Curry House"), box(45, 1153, 255, 1209, "4.6 stars"),
+            box(-7, 1286, 1240, 1638, click = true, scroll = true, type = "android.widget.HorizontalScrollView"),
+            box(45, 1659, 1187, 1880, "Lunch deals", click = true), box(45, 1913, 371, 1971, "Directions", click = true),
+        )
+        val first = NodeMatcher.item(1, nodes, 1247, 1970)
+        assertEquals(Bounds(-7, 1010, 1240, 1971), first?.bounds)
+        assertEquals("Curry House", NodeMatcher.title(first!!, nodes).text)
+        assertNull(NodeMatcher.item(2, nodes, 1247, 1970))
+    }
+
+    /** Samsung's Connections page on the Fold, which leaves out the Airplane mode and Ultra-wideband rows. */
+    private val connections = buildList {
+        fun add(l: Int, t: Int, r: Int, b: Int, text: String? = null, click: Boolean = false, scroll: Boolean = false, check: Boolean = false) =
+            add(ScreenNode(text, null, null, null, Bounds(l, t, r, b), click, false, scroll, check))
+        add(-5, 278, 1241, 1971, scroll = true)
+        add(20, 594, 1215, 731, click = true); add(67, 630, 299, 695, "Bluetooth"); add(1038, 594, 1157, 731, "Bluetooth", click = true, check = true)
+        add(20, 731, 1215, 868, click = true); add(67, 767, 756, 832, "NFC and contactless payments"); add(1038, 731, 1157, 868, "NFC and contactless payments", click = true, check = true)
+        add(20, 1057, 1215, 1167, "Identify the precise location of nearby")
+        add(20, 1356, 1215, 1493, click = true); add(67, 1392, 376, 1457, "SIM manager")
+    }
+
+    @Test fun neverTapsWhatSettingsHides() {
+        assertTrue(connections.isUnreadable(1097f, 1261f, 1246, 1970))
+        assertFalse(connections.isUnreadable(300f, 1420f, 1246, 1970))
+        assertTrue(SafetyPolicy.couldBeSwitch("com.android.settings", "Open it."))
+        assertTrue(SafetyPolicy.couldBeSwitch("com.example", "Airplane mode is visible as a switch. Tap it."))
+        assertFalse(SafetyPolicy.couldBeSwitch("com.google.android.apps.maps", "Switch to the photos of this place."))
+        assertFalse(SafetyPolicy.mayFlipSwitches("show me the airplane mode setting"))
+        assertEquals(true, SettingsMap.find("airplane mode")?.unreadable)
+    }
+
+    @Test fun circlesTheRowBetweenItsNeighbours() {
+        fun spot(target: String, x: Float, y: Float) = NodeMatcher.spot(target, x, y, connections, 1246, 1970)
+        assertEquals(Bounds(20, 1190, 1215, 1333), spot("Airplane mode", 1097f, 1261f))
+        assertEquals(Bounds(20, 594, 1215, 731), spot("Bluetooth", 300f, 660f))
+        assertNull(spot("Airplane mode", 300f, 1420f)) // that's SIM manager
+    }
+
+    @Test fun aRowThatFlipsAsAWholeIsASwitch() {
+        val row = ScreenNode(null, null, null, null, Bounds(0, 0, 1000, 140), true, false, false)
+        val switch = ScreenNode("Dark mode", null, null, null, Bounds(850, 40, 950, 100), false, false, false, checkable = true)
+        assertTrue(listOf(row, switch).isSwitch(200f, 70f))
+        assertFalse(listOf(row).isSwitch(200f, 70f))
     }
 
     @Test fun knowsWhereSettingsAre() {

@@ -32,6 +32,8 @@ sealed interface Route {
     data class PostOnX(val text: String) : Route
     /** A general question the model can answer from what it knows, without the screen. */
     data class Ask(val question: String) : Route
+    /** A question about what's on the screen now, like "which dish do you recommend?" */
+    data class AskScreen(val question: String) : Route
     data class Model(val task: String) : Route
 }
 
@@ -85,6 +87,15 @@ object CommandRouter {
             "near|nearby|nearest|closest|open|now|today|tonight|tomorrow|yesterday|current|currently|latest|weather|news|score|traffic|price|cost)\\b",
     )
 
+    private val screenAskRe = Regex("^(?:what|whats|who|whos|which|how|is|are|does|recommend|suggest)\\b.*")
+    private val onScreenRe = Regex("\\b(this|these|those|here|menu|dish|dishes|recommend|suggest|cheapest|cheaper|most expensive|on the (?:screen|page|list))\\b")
+    private val elsewhereRe = Regex("\\b(my|phone|battery|storage|settings?|alarms?|calendar|messages?|emails?|notifications?|weather|apps?|today|tomorrow|now)\\b")
+
+    private val partRe = Regex("^(?:menu|photos?|pictures?|images?|reviews?|comments?|details|overview|about|hours|opening hours|address|phone number|website|prices?|description)$")
+
+    /** Whether "show me the …" means a part of what's open now, like a place's photos, and not some other app. */
+    fun isPart(target: String): Boolean = partRe.matches(Text.normalize(target))
+
     private val scrollRe = Regex("^(?:please )?(?:scroll|swipe)(?:\\s+(up|down|left|right))?$")
 
     private val inMaps = Regex("\\s+(?:in|on|using|with)\\s+(?:google\\s+)?maps$", RegexOption.IGNORE_CASE)
@@ -135,6 +146,7 @@ object CommandRouter {
         searchRe.matchEntire(raw)?.let { return Route.Search(it.groupValues[1]) }
         typeRe.matchEntire(orig)?.let { return Route.Type(it.groupValues[1]) }
         tapRe.matchEntire(raw)?.let { return Route.Tap(Text.normalize(it.groupValues[1])) }
+        if (screenAskRe.matches(plain) && onScreenRe.containsMatchIn(plain) && !elsewhereRe.containsMatchIn(plain)) return Route.AskScreen(orig)
         if (askRe.matches(plain) && !hereRe.containsMatchIn(plain)) return Route.Ask(orig)
         return Route.Model(raw)
     }

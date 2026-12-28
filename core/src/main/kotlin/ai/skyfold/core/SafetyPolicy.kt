@@ -74,6 +74,18 @@ object SafetyPolicy {
     fun mayFlipSwitches(command: String): Boolean =
         changeWords.containsMatchIn(Text.normalize(command).replace(Regex("\\b(is|are|was) set\\b|\\bset to\\b|\\bturned\\b"), " "))
 
+    private val switchApps = Regex("settings|systemui|\\.lool$|accessibility|telephonyui")
+    private val switchWords = Regex("\\b(toggle|switch(?! to)|turn(ing)? (it )?(on|off)|enable|disable)\\b")
+
+    /**
+     * Whether something the phone can't describe to us is likely to be a switch: always in Settings and the quick
+     * panel, and anywhere else if the model calls it one. [saying] is the model's reason for the tap.
+     */
+    fun couldBeSwitch(app: String?, saying: String): Boolean = isSettings(app) || switchWords.containsMatchIn(Text.normalize(saying))
+
+    /** Settings and the quick panel, where a drag can move a slider. */
+    fun isSettings(app: String?): Boolean = app != null && switchApps.containsMatchIn(app)
+
     private val webWords = Regex("\\b(website|web|browser|chrome|firefox|internet|online|google|search|link|page|url|www|com)\\b")
 
     /** Whether going on to a website is part of what was asked. */

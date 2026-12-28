@@ -21,17 +21,18 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
 
   | Say | What happens |
   |---|---|
-  | "Where is NFC?" | Opens the right Settings page and circles it, with an arrow (`SettingsMap.kt`, `Hud.kt`) |
+  | "Where is NFC?" | Opens the right Settings page and circles it, with an arrow (`SettingsMap.kt`, `Hud.kt`). Samsung hides a few rows, like Airplane mode, from apps. For those the model points and SkyFold only draws |
   | "Show me the screen timeout setting" | Opens that page. Switches are only pointed at, never flipped |
   | "What Android version is this?" | Answers on a card at once. Also battery, storage, time and date |
   | "Search Google Maps for Indian restaurants near me" | Shows them in Maps. "Search YouTube for…" works for other apps |
   | "Open the first one", "Show me the photos", "Next" | Taps the first result, the thing with that name, or flicks to the next page |
+  | "Which dish do you recommend?" | Answered from the words and the picture on the screen, without tapping anything |
   | "What is the capital of Japan?" | Answered from what the model knows, without the screen. It's a small model, so check facts that matter |
   | "Post on X saying…" | Writes the post, reads it back, and posts only after a spoken yes |
 
   A dot shows where each tap lands, and a green box shows what it's tapping. Drawings are hidden while a screenshot is
   taken, so the model never sees them.
-- **The model only wakes up when needed.** Anything else ("what's the cheapest ramen on this menu?") goes to
+- **The model only wakes up when needed.** Anything else ("find out how much storage WhatsApp uses") goes to
   Microsoft's [Sico-GUI-4B](https://huggingface.co/microsoft/Sico-GUI-4B), running in `llama-server` on the phone's NPU.
   It sees the screenshot and replies with one action at a time, using the exact prompt it was trained on. Answers appear
   on a card as they're written.
@@ -46,7 +47,8 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
 - **Safety rails** (`core/…/SafetyPolicy.kt`): it refuses to tap anything that pays, buys or subscribes, stops on
   card or PIN screens, and asks for a spoken "yes" before anything that orders, books, sends, posts, deletes, calls,
   installs, updates, resets or restarts, before going on to a website you didn't ask for, and before pressing Enter
-  outside a search box. The model can't tap a switch unless the command asks to change something. Tapping the mic
+  outside a search box. The model can't tap a switch unless the command asks to change something, and in
+  Settings it also can't tap a spot that Android doesn't describe, since that may be a switch. Tapping the mic
   button while it's working stops it before its next action.
 
 ## Layout

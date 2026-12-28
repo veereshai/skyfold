@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
@@ -55,6 +56,9 @@ class PhoneControl(private val service: AccessibilityService) {
     /** Whether anything on the screen has changed since the last action. */
     fun reacted(): Boolean = lastEventAt > actedAt
 
+    /** Whether we did something so recently that a page may still be filling in. */
+    fun justActed(): Boolean = SystemClock.uptimeMillis() - actedAt < 4000
+
     private fun acting() { actedAt = SystemClock.uptimeMillis() }
     private var appCache: List<InstalledApp>? = null
 
@@ -85,12 +89,29 @@ class PhoneControl(private val service: AccessibilityService) {
                     clickable = n.isClickable,
                     editable = n.isEditable,
                     scrollable = n.isScrollable,
-                    checkable = n.isCheckable,
+                    // The quick panel's tiles say they're switches, but not that they can be checked.
+                    checkable = n.isCheckable || switchClass.containsMatchIn(n.className ?: ""),
                 ) to n
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
         }
         roots.forEach { walk(it, 0) }
+        return out
+    }
+
+    /** What the phone knows about but doesn't count as visible, for finding out why something can't be read. */
+    fun hidden(): List<String> {
+        if (Build.VERSION.SDK_INT >= 33) service.clearCache()
+        val out = ArrayList<String>()
+        val rect = Rect()
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 60 || out.size > 200) return
+            n.getBoundsInScreen(rect)
+            val name = "${rect.left},${rect.top},${rect.right},${rect.bottom} ${n.className?.toString()?.substringAfterLast('.')} ${n.viewIdResourceName?.substringAfter('/')}"
+            if (!n.isVisibleToUser) out += "invisible $name '${(n.text ?: n.contentDescription)?.toString()?.take(40).orEmpty()}'"
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) } ?: run { out += "no child $i in $name" }
+        }
+        service.rootInActiveWindow?.let { walk(it, 0) }
         return out
     }
 
@@ -237,14 +258,17 @@ class PhoneControl(private val service: AccessibilityService) {
 
     // ---- Acting ----
 
-    suspend fun tap(x: Float, y: Float) = gesture(stroke(x, y, x, y, 0, 40))
+    /** Makes sure a touch at a place lands on the app and not on our own mic button. */
+    var letThrough: suspend (Float, Float, suspend () -> Boolean) -> Boolean = { _, _, touch -> touch() }
+
+    suspend fun tap(x: Float, y: Float) = gesture(x, y, stroke(x, y, x, y, 0, 40))
 
     suspend fun doubleTap(x: Float, y: Float) =
-        gesture(stroke(x, y, x, y, 0, 40), stroke(x, y, x, y, 140, 40))
+        gesture(x, y, stroke(x, y, x, y, 0, 40), stroke(x, y, x, y, 140, 40))
 
-    suspend fun longPress(x: Float, y: Float) = gesture(stroke(x, y, x, y, 0, 800))
+    suspend fun longPress(x: Float, y: Float) = gesture(x, y, stroke(x, y, x, y, 0, 800))
 
-    suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float) = gesture(stroke(x1, y1, x2, y2, 0, 500))
+    suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float) = gesture(x1, y1, stroke(x1, y1, x2, y2, 0, 500))
 
     /** Same mapping as Microsoft's harness: content moves opposite to the finger. */
     suspend fun scroll(direction: ScrollDirection, leftmost: Boolean = false) {
@@ -254,14 +278,14 @@ class PhoneControl(private val service: AccessibilityService) {
         // A floating keyboard, or just its toolbar, leaves enough of the screen free.
         val bottom = if (keyboard.width() > w * 0.9 && keyboard.top in h / 4 until h) keyboard.top else h
         val swipe = Swipe.forScroll(direction, Bounds(0, 0, w, bottom), nodes().filter { it.scrollable }.map { it.bounds }, leftmost)
-        gesture(stroke(swipe.x1, swipe.y1, swipe.x2, swipe.y2, 0, 350))
+        gesture(swipe.x1, swipe.y1, stroke(swipe.x1, swipe.y1, swipe.x2, swipe.y2, 0, 350))
     }
 
     /** Flicks sideways to the next or previous photo or page. */
     suspend fun flick(next: Boolean) {
         val (w, h) = screenSize()
         val (from, to) = if (next) 0.8f to 0.2f else 0.2f to 0.8f
-        gesture(stroke(w * from, h * 0.45f, w * to, h * 0.45f, 0, 180))
+        gesture(w * from, h * 0.45f, stroke(w * from, h * 0.45f, w * to, h * 0.45f, 0, 180))
     }
 
     fun back(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
@@ -364,9 +388,13 @@ class PhoneControl(private val service: AccessibilityService) {
     private companion object {
         const val MAPS = "com.google.android.apps.maps"
         const val SYSTEM_UI = "com.android.systemui"
+        val switchClass = Regex("(Switch|SwitchCompat|ToggleButton|CheckBox|RadioButton)$")
     }
 
-    private suspend fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean =
+    private suspend fun gesture(x: Float, y: Float, vararg strokes: GestureDescription.StrokeDescription): Boolean =
+        letThrough(x, y) { dispatch(strokes) }
+
+    private suspend fun dispatch(strokes: Array<out GestureDescription.StrokeDescription>): Boolean =
         suspendCancellableCoroutine { cont ->
             acting()
             val g = GestureDescription.Builder().apply { strokes.forEach { addStroke(it) } }.build()
