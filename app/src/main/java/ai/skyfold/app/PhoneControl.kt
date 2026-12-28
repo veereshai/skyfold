@@ -237,14 +237,21 @@ class PhoneControl(private val service: AccessibilityService) {
     suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float) = gesture(stroke(x1, y1, x2, y2, 0, 500))
 
     /** Same mapping as Microsoft's harness: content moves opposite to the finger. */
-    suspend fun scroll(direction: ScrollDirection) {
+    suspend fun scroll(direction: ScrollDirection, leftmost: Boolean = false) {
         val (w, h) = screenSize()
         val keyboard = Rect()
         service.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.getBoundsInScreen(keyboard)
         // A floating keyboard, or just its toolbar, leaves enough of the screen free.
         val bottom = if (keyboard.width() > w * 0.9 && keyboard.top in h / 4 until h) keyboard.top else h
-        val swipe = Swipe.forScroll(direction, Bounds(0, 0, w, bottom), nodes().filter { it.scrollable }.map { it.bounds })
+        val swipe = Swipe.forScroll(direction, Bounds(0, 0, w, bottom), nodes().filter { it.scrollable }.map { it.bounds }, leftmost)
         gesture(stroke(swipe.x1, swipe.y1, swipe.x2, swipe.y2, 0, 350))
+    }
+
+    /** Flicks sideways to the next or previous photo or page. */
+    suspend fun flick(next: Boolean) {
+        val (w, h) = screenSize()
+        val (from, to) = if (next) 0.8f to 0.2f else 0.2f to 0.8f
+        gesture(stroke(w * from, h * 0.45f, w * to, h * 0.45f, 0, 180))
     }
 
     fun back(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
@@ -300,13 +307,33 @@ class PhoneControl(private val service: AccessibilityService) {
 
     /** Opens Google Maps on a route, starting turn-by-turn if [start]. Falls back to any maps app. */
     fun navigate(destination: String, start: Boolean): Boolean {
-        acting()
         val q = Uri.encode(destination)
         val route = if (start) "google.navigation:q=$q" else "https://www.google.com/maps/dir/?api=1&destination=$q"
-        val intents = listOf(
-            Intent(Intent.ACTION_VIEW, Uri.parse(route)).setPackage("com.google.android.apps.maps"),
+        return start(
+            Intent(Intent.ACTION_VIEW, Uri.parse(route)).setPackage(MAPS),
             Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")),
         )
+    }
+
+    /** Shows places in Google Maps, or any maps app. */
+    fun searchMaps(query: String): Boolean {
+        val q = Uri.encode(query)
+        return start(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$q")).setPackage(MAPS),
+            Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$q")),
+        )
+    }
+
+    /** Opens a page of the Settings app, from its top. */
+    fun openSettings(action: String): Boolean = start(Intent(action).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))
+
+    /** Opens X with a post written but not sent. */
+    fun draftOnX(text: String): Boolean =
+        start(Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/intent/post?text=" + Uri.encode(text))).setPackage("com.twitter.android"))
+
+    /** Starts the first of [intents] that some app can handle. */
+    private fun start(vararg intents: Intent): Boolean {
+        acting()
         return intents.any { intent ->
             try {
                 service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -323,6 +350,10 @@ class PhoneControl(private val service: AccessibilityService) {
         GestureDescription.StrokeDescription(
             Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, start, duration,
         )
+
+    private companion object {
+        const val MAPS = "com.google.android.apps.maps"
+    }
 
     private suspend fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean =
         suspendCancellableCoroutine { cont ->

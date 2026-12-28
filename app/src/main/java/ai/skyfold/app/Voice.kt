@@ -14,8 +14,8 @@ import kotlin.coroutines.resume
 
 /** Speech to text. Swap in Fluid Speech Pro (LiteRT) here later; see docs/SPEECH.md. */
 interface SpeechInput {
-    /** Listens for one command; null if nothing was heard. Call on the main thread. */
-    suspend fun listen(): String?
+    /** Listens for one command; null if nothing was heard. [onWords] gets the words so far. Call on the main thread. */
+    suspend fun listen(onWords: (String) -> Unit = {}): String?
     fun cancel()
 }
 
@@ -26,7 +26,7 @@ interface SpeechInput {
 class AndroidSpeechInput(private val context: Context) : SpeechInput {
     private var recognizer: SpeechRecognizer? = null
 
-    override suspend fun listen(): String? = suspendCancellableCoroutine { cont ->
+    override suspend fun listen(onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
         val r = if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
             SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         } else {
@@ -48,13 +48,17 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() && cont.isActive }?.let(onWords)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
         r.startListening(intent)
         cont.invokeOnCancellation { r.cancel(); r.destroy() }

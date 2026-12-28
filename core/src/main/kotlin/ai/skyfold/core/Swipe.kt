@@ -10,9 +10,10 @@ data class Swipe(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
          * the finger), but kept inside the list being scrolled. [visible] is the screen without the keyboard: with it
          * open, a swipe from the middle of the screen can start on the search box and scroll nothing.
          */
-        fun forScroll(direction: ScrollDirection, visible: Bounds, lists: List<Bounds>): Swipe {
+        fun forScroll(direction: ScrollDirection, visible: Bounds, lists: List<Bounds>, leftmost: Boolean = false): Swipe {
             val area = lists.map { it.within(visible) }.filter { it.area >= visible.area / 8 }.let { big ->
-                big.filter { it.contains(visible.centerX.toFloat(), visible.centerY.toFloat()) }.minByOrNull { it.area }
+                if (leftmost) big.minByOrNull { it.left } // the main list, where a wide screen shows two side by side
+                else big.filter { it.contains(visible.centerX.toFloat(), visible.centerY.toFloat()) }.minByOrNull { it.area }
                     ?: big.maxByOrNull { it.area }
             } ?: visible
             val width = visible.right - visible.left

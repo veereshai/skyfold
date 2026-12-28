@@ -69,7 +69,7 @@ object Settling {
 
 /** Finds the on-screen node a spoken target ("search", "the second result") most likely means. */
 object NodeMatcher {
-    fun find(target: String, nodes: List<ScreenNode>): ScreenNode? {
+    fun find(target: String, nodes: List<ScreenNode>, atLeast: Double = 0.6): ScreenNode? {
         val q = Text.normalize(target)
         if (q.isEmpty()) return null
         val candidates = nodes.filter { it.label.isNotBlank() && it.bounds.area > 0 }
@@ -78,8 +78,49 @@ object NodeMatcher {
             if (s <= 0.0) null else node to s + if (node.clickable) 0.05 else 0.0
         }
         val best = scored.maxByOrNull { it.second } ?: return null
-        return if (best.second >= 0.6) best.first else null
+        return if (best.second >= atLeast) best.first else null
     }
+
+    /** Only a clear match. "photos" also finds "Photo 1 of 20". */
+    fun findClearly(target: String, nodes: List<ScreenNode>): ScreenNode? =
+        find(target, nodes, atLeast = 0.85)
+            ?: target.takeIf { it.length > 3 && it.endsWith("s") }?.let { find(it.dropLast(1), nodes, atLeast = 0.85) }
+
+    /**
+     * The nth entry of the main list on the screen, counting from 1. An entry is a wide clickable box with words in
+     * it, so chips, buttons and photos inside an entry don't count.
+     */
+    fun item(number: Int, nodes: List<ScreenNode>, width: Int, height: Int): ScreenNode? {
+        val page = Bounds(0, 0, width, height)
+        val list = nodes.filter { it.scrollable && it.bounds.area > page.area / 8 && it.bounds.bottom - it.bounds.top > height / 4 }
+            .maxByOrNull { it.bounds.area }?.bounds ?: page
+        val wide = (list.right - list.left) * 0.6
+        fun ScreenNode.middle() = bounds.centerX.toFloat() to bounds.centerY.toFloat()
+        val entries = nodes.filter { n ->
+            val w = n.bounds.right - n.bounds.left
+            val h = n.bounds.bottom - n.bounds.top
+            n.clickable && !n.editable && w >= wide && h >= height * 0.03 && h <= height * 0.6 &&
+                n.middle().let { (x, y) -> list.contains(x, y) } &&
+                nodes.any { it.label.isNotBlank() && it.middle().let { (x, y) -> n.bounds.contains(x, y) } }
+        }
+        val outer = entries.filter { e ->
+            entries.none { o -> o !== e && o.bounds.area > e.bounds.area && e.middle().let { (x, y) -> o.bounds.contains(x, y) } }
+        }
+        return outer.distinctBy { it.bounds }.sortedBy { it.bounds.top }.getOrNull(number - 1)
+    }
+
+    /** The words that open an entry: its first text that isn't on some smaller button or photo inside it. */
+    fun title(entry: ScreenNode, nodes: List<ScreenNode>): ScreenNode {
+        fun ScreenNode.inside(b: Bounds) = b.contains(bounds.centerX.toFloat(), bounds.centerY.toFloat())
+        val inner = nodes.filter { it.clickable && it.bounds.area < entry.bounds.area && it.inside(entry.bounds) }
+        return nodes.filter { n -> n.label.isNotBlank() && !n.clickable && n.inside(entry.bounds) && inner.none { n.inside(it.bounds) } }
+            .minByOrNull { it.bounds.top } ?: entry
+    }
+
+    /** The whole row or button a label belongs to: the smallest clickable box around it, if there is one. */
+    fun row(node: ScreenNode, nodes: List<ScreenNode>): Bounds =
+        nodes.filter { it.clickable && it.bounds.contains(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat()) && it.bounds.area >= node.bounds.area }
+            .minByOrNull { it.bounds.area }?.bounds ?: node.bounds
 
     /** The search box, or the button that opens one. Never some other text field, like a chat box. */
     fun searchBox(nodes: List<ScreenNode>): ScreenNode? =

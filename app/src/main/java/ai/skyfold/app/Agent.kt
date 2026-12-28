@@ -13,6 +13,9 @@ import ai.skyfold.core.Progress
 import ai.skyfold.core.Prompts
 import ai.skyfold.core.Route
 import ai.skyfold.core.SafetyPolicy
+import ai.skyfold.core.ScreenNode
+import ai.skyfold.core.ScrollDirection
+import ai.skyfold.core.SettingsMap
 import ai.skyfold.core.TapAim
 import ai.skyfold.core.Verdict
 import ai.skyfold.core.allText
@@ -30,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
  * Runs one spoken command. Fast path first (accessibility tree only, no model);
@@ -41,6 +46,8 @@ class Agent(
     private val speech: SpeechInput,
     private val speaker: Speaker,
     private val settings: Settings,
+    private val hud: Hud,
+    private val facts: DeviceFacts,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
@@ -66,7 +73,7 @@ class Agent(
         job = scope.launch {
             _status.value = "Listening…"
             note("mic tapped, listening")
-            val heard = speech.listen()?.trim()
+            val heard = speech.listen { _status.value = "“$it…”" }?.trim()
             // Very short results are usually background noise picked up after an accidental tap.
             if (heard.isNullOrBlank() || heard.length < 3) {
                 note("heard nothing usable: '${heard.orEmpty()}'")
@@ -97,10 +104,16 @@ class Agent(
         job?.cancel()
         speech.cancel()
         speaker.stop()
+        clearDrawings()
         _status.value = "Stopped"
     }
 
     fun close() = scope.cancel()
+
+    private fun clearDrawings() {
+        following?.cancel()
+        hud.clear()
+    }
 
     /** Checks the model's eyesight up front, which also caches the system prompt for the first command. */
     fun warmUp() {
@@ -126,6 +139,7 @@ class Agent(
 
     private suspend fun execute(command: String) {
         val t0 = System.currentTimeMillis()
+        clearDrawings()
         _status.value = "“$command”"
         try {
             val route = CommandRouter.route(command)
@@ -176,11 +190,21 @@ class Agent(
         is Route.Tap -> tap(route.target, command)
         is Route.Type -> type(route.text, command)
         is Route.Search -> search(route.query, command)
+        is Route.MapsSearch ->
+            if (phone.searchMaps(route.query)) { _status.value = "Maps: ${route.query}"; "Searched Maps for \"${route.query}\"." } else runModel(command)
+        is Route.Fact -> answer(command, withContext(Dispatchers.IO) { facts.answer(route.kind) })
+        is Route.PickItem -> pickItem(route.number, command)
+        is Route.Show -> show(route.target, command)
+        is Route.Locate -> locate(route.target, route.open, command)
+        Route.Next -> turnPage(next = true)
+        Route.Previous -> turnPage(next = false)
+        is Route.PostOnX -> postOnX(route.text, command)
         is Route.Model -> runModel(route.task)
     }
 
     private suspend fun openApp(r: Route.OpenApp, command: String): String? {
         val app = AppMatcher.best(r.appName, phone.installedApps())
+        if (app == null && r.rest == null) return show(r.appName, command) // "open the menu"
         if (app == null || !phone.launch(app.packageName)) return runModel(command)
         _status.value = "Opened ${app.label}"
         val opened = "Opened ${app.label}, as asked."
@@ -204,16 +228,122 @@ class Agent(
     private suspend fun tap(target: String, command: String): String? {
         val nodes = phone.nodes()
         val node = NodeMatcher.find(target, nodes) ?: return runModel(command)
+        return tapNode(node, nodes)
+    }
+
+    /** Taps a node after the safety check, and makes sure it did something. */
+    private suspend fun tapNode(node: ScreenNode, nodes: List<ScreenNode>): String? {
         if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText(), phone.onHomeScreen()))) return null
         val x = node.bounds.centerX.toFloat()
         val y = node.bounds.centerY.toFloat()
         val name = node.label.take(60)
         // The safety question can take a while, and the screen may have moved on.
         if (!sameTarget(nodes, phone.nodes(), x, y)) return failed("The screen changed, so I didn't tap $name.")
+        hud.tapping(x, y, NodeMatcher.row(node, nodes))
         phone.tap(x, y)
         phone.waitForIdle()
         if (!phone.reacted()) return failed("I tapped $name, but nothing seems to have changed.")
         return "Tapped \"$name\"."
+    }
+
+    private suspend fun pickItem(number: Int, command: String): String? {
+        val nodes = phone.nodes()
+        val (w, h) = phone.screenSize()
+        val entry = NodeMatcher.item(number, nodes, w, h) ?: return runModel(command)
+        return tapNode(NodeMatcher.title(entry, nodes), nodes)
+    }
+
+    private suspend fun show(target: String, command: String): String? {
+        val nodes = phone.nodes()
+        val node = NodeMatcher.findClearly(target, nodes) ?: return runModel(command)
+        return tapNode(node, nodes)
+    }
+
+    private suspend fun turnPage(next: Boolean): String {
+        val nodes = phone.nodes()
+        val button = nodes.firstOrNull { it.clickable && it.label.trim().equals(if (next) "next" else "previous", ignoreCase = true) }
+        if (button != null) tapNode(button, nodes) else phone.flick(next)
+        return if (next) "Went to the next one." else "Went to the previous one."
+    }
+
+    /** "Where is NFC?" goes there and circles it. "Show me the screen timeout setting" goes into it. */
+    private suspend fun locate(target: String, open: Boolean, command: String): String? {
+        if (!open) {
+            val nodes = phone.nodes()
+            NodeMatcher.findClearly(target, nodes)?.let { return circle(it, nodes, null, command) }
+        }
+        val place = SettingsMap.find(target) ?: return if (open) show(target, command) else runModel(command)
+        if (!phone.openSettings(place.action)) return runModel(command)
+        phone.waitForIdle()
+        val inMainList = place.action == android.provider.Settings.ACTION_SETTINGS
+        val node = findRow(place.labels, inMainList) ?: return runModel(command)
+        val nodes = phone.nodes()
+        return if (open && place.page) tapNode(node, nodes) else circle(node, nodes, place.section, command)
+    }
+
+    /** Scrolls down until a row with one of these names is on the screen. */
+    private suspend fun findRow(names: List<String>, inMainList: Boolean): ScreenNode? {
+        repeat(8) {
+            val nodes = phone.nodes()
+            for (name in names) NodeMatcher.find(name, nodes, atLeast = 0.9)?.let { return it }
+            phone.scroll(ScrollDirection.DOWN, leftmost = inMainList)
+            phone.waitForIdle(maxMs = 1500)
+            if (Progress.sameScreen(nodes, phone.nodes())) return null // the end of the list
+        }
+        return null
+    }
+
+    private var following: Job? = null
+
+    /** Circles something and says where it is. The circle follows it when the page scrolls. */
+    private fun circle(node: ScreenNode, nodes: List<ScreenNode>, section: String?, command: String): String {
+        val name = node.label.lineSequence().first().take(60)
+        hud.circle(NodeMatcher.row(node, nodes))
+        following?.cancel()
+        following = scope.launch {
+            repeat(24) {
+                delay(500)
+                val now = phone.nodes()
+                val moved = now.filter { it.label == node.label }.minByOrNull { abs(it.bounds.top - node.bounds.top) }
+                if (moved == null) { hud.clearCircle(); return@launch }
+                hud.circle(NodeMatcher.row(moved, now))
+            }
+            hud.clearCircle()
+        }
+        val where = if (section == null || section == "Settings") name else "$section › $name"
+        answer(command, "$where (circled)", spoken = if (section == null) "It's here." else "$name is in $section.")
+        return "Circled \"$name\"" + if (section == null) "." else " in $section."
+    }
+
+    /** Shows an answer on a card and says it. */
+    private fun answer(asked: String, text: String, spoken: String = text): String {
+        note("answer: $text")
+        _status.value = text
+        hud.card(asked, text)
+        speaker.say(spoken)
+        return "Answered: $text"
+    }
+
+    /** Writes the post, reads it back, and only posts it after a spoken yes. */
+    private suspend fun postOnX(text: String, command: String): String? {
+        if (!phone.draftOnX(text)) return runModel(command)
+        phone.waitForIdle(maxMs = 5000)
+        fun ready(nodes: List<ScreenNode>): ScreenNode? =
+            if (nodes.none { it.editable && it.text?.contains(text) == true }) null
+            else nodes.firstOrNull { it.label.trim().equals("post", ignoreCase = true) }
+        ready(phone.nodes()) ?: return failed("I couldn't write the post in X, so nothing was posted.")
+        hud.card("Post on X?", text, forMs = 30_000)
+        if (!allowed(Verdict.Confirm("About to post on X: $text. Say yes to post it."))) return null
+        // Look again: the draft may have been edited while we asked.
+        val nodes = phone.nodes()
+        val button = ready(nodes) ?: return failed("The draft changed, so I didn't post it.")
+        val x = button.bounds.centerX.toFloat()
+        val y = button.bounds.centerY.toFloat()
+        hud.tapping(x, y, NodeMatcher.row(button, nodes))
+        phone.tap(x, y)
+        phone.waitForIdle()
+        if (ready(phone.nodes()) != null) return failed("X didn't take the post. The draft is still open.")
+        return "Posted on X: \"$text\"."
     }
 
     /** Tells the user why a command wasn't finished. */
@@ -259,7 +389,7 @@ class Agent(
         val tried = HashMap<String, Int>()
         for (step in 1..settings.maxSteps) {
             _status.value = "Thinking (step $step)…"
-            val shot = phone.screenshot(maxSide = settings.screenshotSize)
+            val shot = hud.hiddenWhile { phone.screenshot(maxSide = settings.screenshotSize) }
             val nothing = last?.let { (did, before) ->
                 when {
                     did is Action.Scroll && Progress.listStayed(before.nodes, shot.nodes) ->
@@ -277,7 +407,9 @@ class Agent(
             last = null
             for (tip in AppTips.forTask(phone.frontApp(), task)) if (tip !in history) history += tip
             val prompt = Prompts.user(task, history + phone.whereAmI())
-            val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking)
+            val reply = llama.chat(Prompts.SYSTEM, prompt, shot.jpeg, SLOT_AGENT, settings.thinking) { soFar ->
+                ActionParser.partialAnswer(soFar)?.let { hud.card(task, it) }
+            }
             note("step $step: ${reply.timing()}")
             val parsed = try {
                 ActionParser.parse(reply.text)
@@ -301,9 +433,7 @@ class Agent(
             }
             when (action) {
                 is Action.Answer -> {
-                    _status.value = action.text
-                    speaker.say(action.text)
-                    return "Answered: ${action.text}"
+                    return answer(task, action.text)
                 }
                 is Action.Status -> {
                     val msg = if (action.complete) "Done." else "I couldn't do that."
@@ -358,6 +488,7 @@ class Agent(
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return Outcome.STOP
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
+                hud.tapping(x, y, shot.nodes.at(x, y)?.let { NodeMatcher.row(it, shot.nodes) })
                 when (action) {
                     is Action.Click -> phone.tap(x, y)
                     is Action.DoubleTap -> phone.doubleTap(x, y)

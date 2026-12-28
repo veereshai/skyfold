@@ -11,12 +11,14 @@ class SkyFoldService : AccessibilityService() {
     private lateinit var phone: PhoneControl
     private lateinit var speaker: Speaker
     private var overlay: MicOverlay? = null
+    private var hud: Hud? = null
 
     override fun onServiceConnected() {
         val settings = Settings(this)
         phone = PhoneControl(this)
         speaker = Speaker(this)
-        agent = Agent(phone, LlamaClient { settings.serverUrl }, AndroidSpeechInput(this), speaker, settings)
+        val hud = Hud(this).also { it.show(); this.hud = it }
+        agent = Agent(phone, LlamaClient { settings.serverUrl }, AndroidSpeechInput(this), speaker, settings, hud, DeviceFacts(this))
         overlay = MicOverlay(this, agent).also { it.show() }
         instance = this
         agent.warmUp()
@@ -52,6 +54,8 @@ class SkyFoldService : AccessibilityService() {
         if (instance === this) instance = null
         overlay?.hide()
         overlay = null
+        hud?.close()
+        hud = null
         if (::agent.isInitialized) agent.close()
         if (::speaker.isInitialized) speaker.shutdown()
     }

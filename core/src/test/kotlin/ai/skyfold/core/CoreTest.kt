@@ -24,6 +24,16 @@ class ActionParserTest {
         assertEquals(Action.NavigateBack, ActionParser.parse(out).action)
     }
 
+    @Test fun readsAnAnswerWhileItIsWritten() {
+        fun partial(s: String) = ActionParser.partialAnswer("<summary>x</summary>\n<tool_call>$s")
+        assertNull(partial("""{"action_type":"cl"""))
+        assertNull(partial("""{"action_type":"answer","text":""""))
+        assertEquals("Tokyo is", partial("""{"action_type":"answer","text":"Tokyo is"""))
+        assertEquals("say \"hi\"\n1", partial("""{"action_type":"answer","text":"say \"hi\"\n1"}"""))
+        assertEquals("caf", partial("""{"action_type":"answer","text":"caf\u00e"""))
+        assertEquals("half", partial("""{"action_type":"answer","text":"half\"""))
+    }
+
     @Test fun parsesEveryActionType() {
         fun a(json: String) = ActionParser.parse("<tool_call>$json</tool_call>").action
         assertIs<Action.DoubleTap>(a("""{"action_type":"double_tap","coordinate":[1,2]}"""))
@@ -98,6 +108,39 @@ class CommandRouterTest {
         assertIs<Route.Model>(CommandRouter.route("navigate to Reston and find a coffee shop"))
     }
 
+    @Test fun routesEverythingInTheOriginalVideo() {
+        val expected = mapOf(
+            "What Android version is this?" to Route.Fact(FactKind.ANDROID_VERSION),
+            "Search Google Maps for Indian restaurants near me." to Route.MapsSearch("Indian restaurants near me"),
+            "Open the first one." to Route.PickItem(1),
+            "Show me the photos." to Route.Show("photos"),
+            "Next." to Route.Next,
+            "Back." to Route.Back,
+            "Show me the menu." to Route.Show("menu"),
+            "Which dish do you recommend?" to Route.Model("Which dish do you recommend"),
+            "Show me the screen timeout setting." to Route.Locate("screen timeout", open = true),
+            "Where is NFC?" to Route.Locate("NFC", open = false),
+            "Open the clock up and show me the world clock." to Route.OpenApp("the clock", "show me the world clock"),
+            "Post on X saying testing skydive from my fold." to Route.PostOnX("testing skydive from my fold."),
+            "What is the capital of Japan?" to Route.Model("What is the capital of Japan"),
+        )
+        for ((said, route) in expected) assertEquals(route, CommandRouter.route(said), said)
+    }
+
+    @Test fun keepsNearbyPhrasesApart() {
+        assertEquals(Route.Search("ramen"), CommandRouter.route("search for ramen"))
+        assertEquals(Route.OpenApp("youtube", "search for cat videos"), CommandRouter.route("search YouTube for cat videos"))
+        assertEquals(Route.MapsSearch("coffee"), CommandRouter.route("find coffee on Google Maps"))
+        assertEquals(Route.Fact(FactKind.STORAGE), CommandRouter.route("tell me how much storage is free"))
+        assertEquals(Route.Fact(FactKind.BATTERY), CommandRouter.route("find the battery percentage"))
+        assertEquals(Route.Fact(FactKind.TIME), CommandRouter.route("What's the time?"))
+        assertIs<Route.Model>(CommandRouter.route("how much storage does WhatsApp use"))
+        assertIs<Route.Model>(CommandRouter.route("what is the battery life of a Galaxy S26"))
+        assertIs<Route.Model>(CommandRouter.route("post the photo to my story"))
+        assertEquals(Route.OpenApp("settings", null), CommandRouter.route("open settings"))
+        assertEquals(Route.Navigate("Reston", start = true), CommandRouter.route("navigate to Reston"))
+    }
+
     @Test fun sendsQuestionsToTheModel() {
         val r = CommandRouter.route("what's the cheapest ramen on this menu?")
         assertEquals(Route.Model("what's the cheapest ramen on this menu"), r)
@@ -130,6 +173,32 @@ class MatcherTest {
         assertEquals("Settings", NodeMatcher.find("settings", nodes)?.text)
         assertEquals("Sign in", NodeMatcher.find("sign in", nodes)?.text)
         assertNull(NodeMatcher.find("checkout", nodes))
+    }
+
+    @Test fun picksTheNthResultNotTheChipsInside() {
+        fun box(l: Int, t: Int, r: Int, b: Int, text: String? = null, scroll: Boolean = false) =
+            ScreenNode(text, null, null, null, Bounds(l, t, r, b), !scroll, false, scroll)
+        val nodes = listOf(
+            box(0, 200, 900, 1900, scroll = true),
+            box(0, 210, 300, 280, "Open now"),
+            box(20, 300, 880, 900), box(40, 320, 600, 380, "Oorja Indian Dining"), box(40, 780, 300, 860, "Directions"),
+            box(20, 920, 880, 1500), box(40, 940, 600, 1000, "The India"),
+        )
+        assertEquals(Bounds(20, 300, 880, 900), NodeMatcher.item(1, nodes, 2160, 1972)?.bounds)
+        assertEquals(Bounds(20, 920, 880, 1500), NodeMatcher.item(2, nodes, 2160, 1972)?.bounds)
+        assertNull(NodeMatcher.item(3, nodes, 2160, 1972))
+        val name = node("Oorja", clickable = false).copy(bounds = Bounds(40, 700, 600, 760))
+        assertEquals("Oorja", NodeMatcher.title(nodes[2], nodes + name).text) // not "Directions", which is a button
+        assertEquals(Bounds(20, 300, 880, 900), NodeMatcher.row(name, nodes + name))
+        assertEquals("Photo 1 of 20", NodeMatcher.findClearly("photos", listOf(node("Photo 1 of 20"), node("Reviews")))?.text)
+        assertNull(NodeMatcher.findClearly("photos", listOf(node("Reviews"))))
+    }
+
+    @Test fun knowsWhereSettingsAre() {
+        assertEquals("Connections", SettingsMap.find("NFC")?.section)
+        assertEquals("Display", SettingsMap.find("screen timeout")?.section)
+        assertEquals(false, SettingsMap.find("airplane mode")?.page) // a switch: point at it, never tap it
+        assertNull(SettingsMap.find("Reston"))
     }
 
     @Test fun searchNeverPicksAChatBox() {

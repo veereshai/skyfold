@@ -30,6 +30,15 @@ object ActionParser {
         return ModelStep(summary, toAction(obj))
     }
 
+    private val answerSoFar = Regex("\"action_type\"\\s*:\\s*\"answer\"\\s*,\\s*\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)")
+
+    /** The start of an answer that's still being written, or null if the model isn't answering (yet). */
+    fun partialAnswer(outputSoFar: String): String? {
+        val raw = answerSoFar.find(outputSoFar.substringAfterLast("</think>"))?.groupValues?.get(1) ?: return null
+        val whole = raw.replace(Regex("\\\\u[0-9a-fA-F]{0,3}$"), "") // half of a \\uXXXX
+        return runCatching { json.parseToJsonElement("\"$whole\"").jsonPrimitive.content }.getOrNull()?.ifBlank { null }
+    }
+
     fun toAction(obj: JsonObject): Action {
         fun str(key: String): String =
             obj[key]?.jsonPrimitive?.content ?: throw ActionParseException("missing '$key'")

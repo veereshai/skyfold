@@ -4,7 +4,7 @@ A voice agent that operates your Galaxy Z Fold 8 entirely on the phone: you talk
 No cloud API, and no screenshot ever leaves the device.
 
 It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/status/2133232180314669119),
-[stack](https://x.com/redp314/status/2133233694177398815)). His code isn't public, so this is a fresh build of the same idea.
+[stack](https://x.com/redp314/status/2133233694177398815)). The code behind it isn't public, so this is a fresh build of the same idea.
 
 ## How it works
 
@@ -17,9 +17,23 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
 
 - **Most commands never touch the model.** "Open Maps", "navigate to Reston", "tap settings", "search for ramen",
   "scroll down", "go back" are handled straight from Android's accessibility tree (`core/…/CommandRouter.kt`).
+- **Everything in the demo video has its own shortcut** and falls back to the model if that fails:
+
+  | Say | What happens |
+  |---|---|
+  | "Where is NFC?" | Opens the right Settings page and circles it, with an arrow (`SettingsMap.kt`, `Hud.kt`) |
+  | "Show me the screen timeout setting" | Opens that page. Switches are only pointed at, never flipped |
+  | "What Android version is this?" | Answers on a card at once. Also battery, storage, time and date |
+  | "Search Google Maps for Indian restaurants near me" | Shows them in Maps. "Search YouTube for…" works for other apps |
+  | "Open the first one", "Show me the photos", "Next" | Taps the first result, the thing with that name, or flicks to the next page |
+  | "Post on X saying…" | Writes the post, reads it back, and posts only after a spoken yes |
+
+  A dot shows where each tap lands, and a green box shows what it's tapping. Drawings are hidden while a screenshot is
+  taken, so the model never sees them.
 - **The model only wakes up when needed.** Anything else ("what's the cheapest ramen on this menu?") goes to
   Microsoft's [Sico-GUI-4B](https://huggingface.co/microsoft/Sico-GUI-4B), running in `llama-server` on the phone's NPU.
-  It sees the screenshot and replies with one action at a time, using the exact prompt it was trained on.
+  It sees the screenshot and replies with one action at a time, using the exact prompt it was trained on. Answers appear
+  on a card as they're written.
 - **Warm prompt cache.** Agent steps are pinned to one server slot with `cache_prompt`, so the long system prompt is
   processed once and each step only pays for the new screenshot.
 - **Every model step is one valid action.** A grammar (`core/…/ModelGrammar.kt`) stops the model from writing anything

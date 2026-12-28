@@ -65,6 +65,8 @@ class LlamaClient(private val baseUrl: () -> String) {
         slot: Int,
         thinking: Boolean,
         maxTokens: Int = 512,
+        /** Gets everything written so far, each time there's more. Called on a background thread. */
+        onText: (String) -> Unit = {},
     ): Reply = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             putJsonArray("messages") {
@@ -85,6 +87,8 @@ class LlamaClient(private val baseUrl: () -> String) {
             put("temperature", 0)
             put("max_tokens", maxTokens)
             put("cache_prompt", true)
+            put("stream", true)
+            putJsonObject("stream_options") { put("include_usage", true) }
             put("id_slot", slot)
             putJsonObject("chat_template_kwargs") { put("enable_thinking", thinking) }
             put("reasoning_format", "none") // give us exactly what the model wrote
@@ -95,30 +99,46 @@ class LlamaClient(private val baseUrl: () -> String) {
         // Blocking reads ignore cancellation, so hang up when "stop" cancels us. The server then
         // drops the step too, instead of making the next command wait for it.
         val hangUp = launch { try { awaitCancellation() } finally { c.disconnect() } }
-        val (code, text) = try {
+        val content = StringBuilder()
+        var finish: String? = null
+        var usage: JsonObject? = null
+        var timings: JsonObject? = null
+        try {
             c.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = c.responseCode
-            code to (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val text = c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("model server returned $code: ${text.take(300)}")
+            }
+            c.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == line.trim() || data == "[DONE]") continue
+                    val chunk = Json.parseToJsonElement(data).jsonObject
+                    chunk["error"]?.let { throw IllegalStateException("model server returned an error: ${it.toString().take(300)}") }
+                    (chunk["usage"] as? JsonObject)?.let { usage = it }
+                    (chunk["timings"] as? JsonObject)?.let { timings = it }
+                    val choice = chunk["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finish = it }
+                    val more = (choice["delta"] as? JsonObject)?.get("content")?.jsonPrimitive?.contentOrNull
+                    if (!more.isNullOrEmpty()) onText(content.append(more).toString())
+                }
+            }
         } catch (e: IOException) {
             ensureActive() // stopped on purpose: report a cancellation, not a network error
             throw e
         } finally {
             hangUp.cancel()
         }
-        if (code !in 200..299) throw IllegalStateException("model server returned $code: ${text.take(300)}")
-        val root = Json.parseToJsonElement(text).jsonObject
-        val choice = root["choices"]!!.jsonArray[0].jsonObject
-        val msg = choice["message"]!!.jsonObject
-        val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val usage = root["usage"] as? JsonObject
-        val timings = root["timings"] as? JsonObject
+        // A dropped connection can also end the stream quietly. Half an answer must not be acted on.
+        if (finish == null) throw IOException("the model server stopped in the middle of an answer")
         fun num(o: JsonObject?, k: String) = o?.get(k)?.jsonPrimitive?.contentOrNull
         Reply(
-            text = content,
+            text = content.toString(),
             promptTokens = num(usage, "prompt_tokens")?.toIntOrNull(),
             cachedTokens = num(timings, "cache_n")?.toIntOrNull(),
             ms = (System.nanoTime() - t0) / 1_000_000,
-            finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull,
+            finishReason = finish,
             promptMs = num(timings, "prompt_ms")?.toDoubleOrNull(),
             generatedTokens = num(timings, "predicted_n")?.toIntOrNull(),
             generateMs = num(timings, "predicted_ms")?.toDoubleOrNull(),

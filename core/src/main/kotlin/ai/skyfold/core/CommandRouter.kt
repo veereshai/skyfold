@@ -16,8 +16,24 @@ sealed interface Route {
     data class Tap(val target: String) : Route
     data class Type(val text: String) : Route
     data class Search(val query: String) : Route
+    /** Search for places in Google Maps, wherever we are now. */
+    data class MapsSearch(val query: String) : Route
+    /** Something the phone can tell us directly, without looking at any screen. */
+    data class Fact(val kind: FactKind) : Route
+    /** The nth thing in the list on the screen, counting from 1. */
+    data class PickItem(val number: Int) : Route
+    /** "Show me the menu": open the thing on this screen that has this name. */
+    data class Show(val target: String) : Route
+    /** "Where is NFC?": find it and circle it. With [open], go into it instead. */
+    data class Locate(val target: String, val open: Boolean) : Route
+    data object Next : Route
+    data object Previous : Route
+    /** Write a post on X. It always asks before posting. */
+    data class PostOnX(val text: String) : Route
     data class Model(val task: String) : Route
 }
+
+enum class FactKind { ANDROID_VERSION, BATTERY, STORAGE, TIME, DATE }
 
 object CommandRouter {
     private val stopWords = setOf("stop", "cancel", "abort", "never mind", "nevermind", "halt")
@@ -30,6 +46,35 @@ object CommandRouter {
     private val tapRe = re("(?:tap|click|press|hit|select|choose)\\s+(?:on\\s+)?(?:the\\s+)?(.+)")
     private val typeRe = re("(?:type|write|enter)\\s+(.+)")
     private val searchRe = re("search(?:\\s+for)?\\s+(.+)")
+    private val mapsSearchRes = listOf(
+        re("(?:search|check|look on|look in)\\s+(?:google\\s+)?maps\\s+for\\s+(.+)"),
+        re("(?:search(?:\\s+for)?|find|look for|look up|show me)\\s+(.+?)\\s+(?:in|on|using|with)\\s+(?:google\\s+)?maps"),
+    )
+    /** "Search YouTube for cats": a name of one or two words, then what to look for there. */
+    private val appSearchRe = re("search\\s+(?!for\\b)(\\S+(?:\\s\\S+)?)\\s+for\\s+(.+)")
+    private val pickRe = Regex(
+        "^(?:please )?(?:open|tap|click|select|choose|pick|show(?: me)?|go to|play)\\s+(?:on\\s+)?(?:the\\s+)?" +
+            "(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|top)(?:\\s+(?:one|result|item|option|entry|link|video|photo|place|restaurant|row))?$",
+    )
+    private val ordinals = mapOf(
+        "first" to 1, "1st" to 1, "top" to 1, "second" to 2, "2nd" to 2, "third" to 3, "3rd" to 3,
+        "fourth" to 4, "4th" to 4, "fifth" to 5, "5th" to 5,
+    )
+    private val locateRe = re("(?:where(?:'s| is| are)|where (?:can|do) (?:i|you) (?:find|see|change|turn on|turn off|set)|point (?:me )?to|circle|highlight)\\s+(?:the\\s+|my\\s+)?(.+?)(?:\\s+(?:in|on)\\s+(?:settings|the settings|this screen|the screen|screen))?")
+    private val showSettingRe = re("(?:show me|open|go to|find|take me to|bring up)\\s+(?:the\\s+|my\\s+)?(.+?)\\s+settings?(?:\\s+page)?")
+    private val showRe = re("(?:show me|show|let me see|bring up|pull up)\\s+(?:the\\s+|its\\s+|their\\s+)?(.+)")
+    private val postRe = re("(?:post|tweet)\\s+(?:(?:on|to)\\s+(?:x|twitter)\\s+)?(?:saying|that says)?[\\s:,]*(.+)")
+    private val onX = Regex("^(?:please )?(?:tweet\\b|post\\s+(?:on|to)\\s+(?:x|twitter)\\b)", RegexOption.IGNORE_CASE)
+
+    private const val ASK = "(?:what|which|whats|how|tell me|show me|find|check|say|get|look up)\\b.*"
+    private val facts = listOf(
+        FactKind.ANDROID_VERSION to Regex("^$ASK\\b(?:android|one ui) version\\b(?: is this| do i have| am i on| is on this phone| of this phone| on this phone)?$|^(?:what|which) version of (?:android|one ui)(?: is this| do i have| am i on)?$"),
+        FactKind.BATTERY to Regex("^$ASK\\bbattery (?:percentage|percent|level|status|charge)$|^how much battery(?: is left| do i have(?: left)?)?$|^whats? (?:is )?(?:my|the) battery(?: at)?$"),
+        FactKind.STORAGE to Regex("^how much (?:free |available )?(?:storage|space)(?: space)?(?: is| do i have)?(?: free| left| available)?$|^(?:tell me|show me|find|check) how much (?:free )?(?:storage|space)(?: space)? (?:is|i have) (?:free|left|available)$"),
+        FactKind.TIME to Regex("^(?:what time is it|whats the time|what is the time|tell me the time)(?: now)?$"),
+        FactKind.DATE to Regex("^(?:whats|what is|tell me) (?:the date|todays date|the date today)$|^what day is (?:it|today)$"),
+    )
+
     private val scrollRe = Regex("^(?:please )?(?:scroll|swipe)(?:\\s+(up|down|left|right))?$")
 
     private val inMaps = Regex("\\s+(?:in|on|using|with)\\s+(?:google\\s+)?maps$", RegexOption.IGNORE_CASE)
@@ -47,6 +92,8 @@ object CommandRouter {
         if (c in stopWords || stopWords.any { c.startsWith("$it ") && c.split(' ').size <= 3 }) return Route.Stop
         when (c) {
             "back", "go back", "navigate back", "previous", "go back please" -> return Route.Back
+            "next", "next one", "next photo", "next picture", "next page", "next slide", "show me the next one" -> return Route.Next
+            "previous one", "previous photo", "previous picture", "previous page", "last photo" -> return Route.Previous
             "home", "go home", "home screen", "go to home screen", "go to the home screen" -> return Route.Home
         }
         scrollRe.matchEntire(c)?.let { m ->
@@ -60,9 +107,21 @@ object CommandRouter {
         }
         navigateRe.matchEntire(raw)?.let { return navigate(it.groupValues[1], start = true, raw) }
         directionsRe.matchEntire(raw)?.let { return navigate(it.groupValues[1], start = false, raw) }
+        val plain = c.replace(" s ", "s ") // "what's" is normalised to "what s"
+        facts.firstOrNull { it.second.matches(plain) }?.let { return Route.Fact(it.first) }
+        pickRe.matchEntire(c)?.let { return Route.PickItem(ordinals.getValue(it.groupValues[1])) }
+        for (r in mapsSearchRes) r.matchEntire(raw)?.let { return Route.MapsSearch(it.groupValues[1].trim()) }
+        appSearchRe.matchEntire(raw)?.let { return Route.OpenApp(Text.normalize(it.groupValues[1]), "search for ${it.groupValues[2]}") }
+        if (onX.containsMatchIn(orig)) postRe.matchEntire(orig)?.let { return Route.PostOnX(it.groupValues[1].trim()) }
+        locateRe.matchEntire(raw)?.let { return Route.Locate(it.groupValues[1].trim(), open = false) }
+        showSettingRe.matchEntire(raw)?.let { return Route.Locate(it.groupValues[1].trim(), open = true) }
         openRe.matchEntire(raw)?.let { m ->
-            return Route.OpenApp(Text.normalize(m.groupValues[1]), m.groupValues[2].ifBlank { null })
+            // People say "open the clock up".
+            val app = Text.normalize(m.groupValues[1]).removeSuffix(" up")
+            return Route.OpenApp(app, m.groupValues[2].ifBlank { null })
         }
+        showRe.matchEntire(raw)?.takeIf { it.groupValues[1].split(' ').size <= 4 && !secondRequest.containsMatchIn(it.groupValues[1]) }
+            ?.let { return Route.Show(it.groupValues[1].trim()) }
         searchRe.matchEntire(raw)?.let { return Route.Search(it.groupValues[1]) }
         typeRe.matchEntire(orig)?.let { return Route.Type(it.groupValues[1]) }
         tapRe.matchEntire(raw)?.let { return Route.Tap(Text.normalize(it.groupValues[1])) }
