@@ -158,6 +158,7 @@ class Agent(
 
     /** Whether the model may be used. Says why if not. */
     private suspend fun modelIsReady(): Boolean {
+        phone.needsRest()?.let { failed(it); return false }
         if (!eyesOk) _status.value = "Checking the model…"
         if (modelSeesTheScreen()) return true
         _status.value = "The model isn't reading the screen correctly, so I won't let it tap. Run scripts/tune.sh on your computer."
@@ -183,7 +184,7 @@ class Agent(
             Log.e(TAG, "command failed: '$command'", e)
             if (e is java.io.IOException) eyesOk = false // the server may come back with other settings
             val reason = explain(e)
-            note("ERROR on '$command': $reason (${e::class.simpleName}: ${e.message})")
+            note("ERROR on '$command' after ${System.currentTimeMillis() - t0} ms: $reason (${e::class.simpleName}: ${e.message})")
             _status.value = reason
             speaker.say(reason)
         }
@@ -292,8 +293,10 @@ class Agent(
         if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText(), phone.onHomeScreen()))) return null
         val x = node.bounds.centerX.toFloat()
         val y = node.bounds.centerY.toFloat()
-        if (!allowed(SafetyPolicy.checkWebsite(command, nodes.buttonText(x, y)))) return null
         val name = node.label.take(60)
+        val (w, h) = phone.screenSize()
+        if (x < 0 || y < 0 || x >= w || y >= h) return failed("$name isn't on the screen yet. Try again in a moment.")
+        if (!allowed(SafetyPolicy.checkWebsite(command, nodes.buttonText(x, y)))) return null
         // The safety question can take a while, and the screen may have moved on.
         if (!sameTarget(nodes, phone.nodes(), x, y)) return failed("The screen changed, so I didn't tap $name.")
         hud.tapping(x, y, NodeMatcher.row(node, nodes))
@@ -305,10 +308,10 @@ class Agent(
     }
 
     private suspend fun pickItem(number: Int, command: String): String? {
-        val nodes = phone.nodes()
         val (w, h) = phone.screenSize()
-        val entry = NodeMatcher.item(number, nodes, w, h) ?: return runModel(command, maxSteps = A_FEW, oneTap = true)
-        val title = NodeMatcher.title(entry, nodes)
+        val title = lookFor { now -> NodeMatcher.item(number, now, w, h)?.let { NodeMatcher.title(it, now) } }
+            ?: return runModel(command, maxSteps = A_FEW, oneTap = true)
+        val nodes = phone.nodes()
         if (isSwitch(title, nodes)) return failed("That's a switch, so I left it alone.")
         return tapNode(title, nodes, command)
     }
@@ -339,7 +342,7 @@ class Agent(
             return if (isSwitch(node, nodes)) circle(node, nodes, null, command) else tapNode(node, nodes, command)
         }
         // "The photos" of a restaurant are in this app. Without this, the model once went looking in the Gallery.
-        if (CommandRouter.isPart(target)) return runModel(command, maxSteps = A_FEW, stay = !phone.onHomeScreen())
+        if (CommandRouter.isPart(target)) return runModel(command, maxSteps = 3, stay = !phone.onHomeScreen())
         AppMatcher.exact(target, phone.installedApps())?.let { app ->
             if (phone.launch(app.packageName)) { _status.value = "Opened ${app.label}"; return "Opened ${app.label}." }
         }
@@ -565,7 +568,11 @@ class Agent(
                 if (!allowed(Verdict.Confirm("This opened a website. Say yes to go on there."))) return leaveWebsite()
                 webIsFine = true
             }
-            if (stay && phone.frontApp() != app) return failed("That isn't in the app that was open, so I stopped.")
+            if (stay && phone.frontApp() != app) {
+                phone.closePanel()
+                return failed("That isn't in the app that was open, so I stopped.")
+            }
+            if (step > 1) phone.needsRest()?.let { return failed(it) }
             _status.value = "Thinking (step $step)…"
             val shot = hud.hiddenWhile { phone.screenshot(maxSide = settings.screenshotSize) }
             val nothing = last?.let { (did, before) ->
@@ -627,6 +634,11 @@ class Agent(
                         history += "That may be a switch or a slider, and the task doesn't ask to change it. Read what it says, but don't touch it."
                         continue
                     }
+                    Outcome.PANEL -> {
+                        note("step $step: not dragged: that would pull down the notifications")
+                        history += "That pulls down the notifications, which the task doesn't need. Look inside the app instead."
+                        continue
+                    }
                     Outcome.STOP -> return null
                     Outcome.SCREEN_CHANGED -> {
                         note("step $step: the screen changed while the model was thinking, looking again")
@@ -649,7 +661,7 @@ class Agent(
         return failed("I stopped after $maxSteps steps.")
     }
 
-    private enum class Outcome { DONE, SCREEN_CHANGED, SWITCH, STOP }
+    private enum class Outcome { DONE, SCREEN_CHANGED, SWITCH, PANEL, STOP }
 
     /**
      * Runs one model action through the safety policy, but only if the screen still shows what the model saw.
@@ -699,6 +711,7 @@ class Agent(
                 val from = action.from.toPixels(w, h)
                 val (x1, y1) = from
                 val (x2, y2) = action.to.toPixels(w, h)
+                if (SafetyPolicy.opensPanel(task, y1, y2, h)) return Outcome.PANEL
                 if (phone.changedSince(shot, from)) return Outcome.SCREEN_CHANGED
                 phone.drag(x1, y1, x2, y2)
             }

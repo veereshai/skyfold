@@ -86,6 +86,12 @@ object SafetyPolicy {
     /** Settings and the quick panel, where a drag can move a slider. */
     fun isSettings(app: String?): Boolean = app != null && switchApps.containsMatchIn(app)
 
+    private val panelWords = Regex("\\b(notifications?|quick (?:settings|panel)|panel|shade|status bar)\\b")
+
+    /** Whether a drag would pull down the notifications, private ones included, when nobody asked to see them. */
+    fun opensPanel(command: String, fromY: Float, toY: Float, height: Int): Boolean =
+        fromY < height * 0.04f && toY > fromY && !panelWords.containsMatchIn(Text.normalize(command))
+
     private val webWords = Regex("\\b(website|web|browser|chrome|firefox|internet|online|google|search|link|page|url|www|com)\\b")
 
     /** Whether going on to a website is part of what was asked. */

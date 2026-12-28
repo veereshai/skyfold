@@ -91,6 +91,11 @@ Screenshots are sent at 1024 px on the long edge. On a dense Settings page, 768 
 At 768 px on a Galaxy Z Fold 8, running everything on the NPU was fastest: about 2.5 s per step, against 7 to 9 s with images on the
 CPU and 18 s on the CPU alone. All of them tapped the right things on the drawn test screen, 5 out of 5.
 
+- **Heat and memory.** A long run of model steps once heated the Fold to 52 °C on the outside, and Android closed apps
+  to free memory. So SkyFold stops the model when Android reports the phone as too hot or low on memory, the NPU runs in
+  `balanced` power mode instead of llama.cpp's `burst`, the server doesn't keep old prompts in memory (`--cache-ram 0`),
+  and after 10 minutes without a request the model leaves memory until the next one. Change these with `POWER=` and
+  `IDLE=` (see `scripts/start_server.sh`).
 - **Keep `-ngl 99`**, which puts every model layer on the NPU. The NPU doesn't report its memory, so llama.cpp's automatic
   choice goes wrong: with it, the same model wrote nonsense, got no taps right and took 26 s per step.
 - `GGML_HEXAGON_HOSTBUF=0` is a precaution. Others report that Qwen3.5-based models like Sico-GUI write garbage on this chip

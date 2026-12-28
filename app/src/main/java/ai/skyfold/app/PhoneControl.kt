@@ -2,6 +2,7 @@ package ai.skyfold.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,7 +12,9 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -286,6 +289,29 @@ class PhoneControl(private val service: AccessibilityService) {
         val (w, h) = screenSize()
         val (from, to) = if (next) 0.8f to 0.2f else 0.2f to 0.8f
         gesture(w * from, h * 0.45f, stroke(w * from, h * 0.45f, w * to, h * 0.45f, 0, 180))
+    }
+
+    /**
+     * Why the model shouldn't run right now, or null if it can. A long run of model steps once heated the Fold to
+     * 52 °C on the outside, and Android closed apps to free memory.
+     */
+    fun needsRest(): String? {
+        val heat = service.getSystemService(PowerManager::class.java).currentThermalStatus
+        val memory = ActivityManager.MemoryInfo().also { service.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        Log.i("SkyFold", "heat status $heat, ${memory.availMem shr 20} MB free${if (memory.lowMemory) ", low" else ""}")
+        return when {
+            heat >= PowerManager.THERMAL_STATUS_SEVERE -> "Your phone is too hot. Let it cool down for a few minutes."
+            memory.lowMemory -> "Your phone is almost out of memory, so I stopped."
+            else -> null
+        }
+    }
+
+    /** Closes the notifications if something pulled them down. */
+    fun closePanel() {
+        if (frontApp() == SYSTEM_UI && Build.VERSION.SDK_INT >= 31) {
+            acting()
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        }
     }
 
     fun back(): Boolean { acting(); return service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }

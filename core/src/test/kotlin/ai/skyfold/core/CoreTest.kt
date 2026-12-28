@@ -267,6 +267,12 @@ class MatcherTest {
         assertNull(spot("Airplane mode", 300f, 1420f)) // that's SIM manager
     }
 
+    @Test fun notificationsStayClosedUnlessAskedFor() {
+        assertTrue(SafetyPolicy.opensPanel("show me the menu", 10f, 900f, 1970))
+        assertFalse(SafetyPolicy.opensPanel("show me my notifications", 10f, 900f, 1970))
+        assertFalse(SafetyPolicy.opensPanel("show me the menu", 900f, 200f, 1970))
+    }
+
     @Test fun aRowThatFlipsAsAWholeIsASwitch() {
         val row = ScreenNode(null, null, null, null, Bounds(0, 0, 1000, 140), true, false, false)
         val switch = ScreenNode("Dark mode", null, null, null, Bounds(850, 40, 950, 100), false, false, false, checkable = true)
