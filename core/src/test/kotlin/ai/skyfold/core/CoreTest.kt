@@ -273,6 +273,20 @@ class MatcherTest {
         assertFalse(SafetyPolicy.opensPanel("show me the menu", 900f, 200f, 1970))
     }
 
+    /** The Photos tab of a place in Maps on the Fold. */
+    @Test fun nextOnAGridOpensTheFirstPhoto() {
+        fun box(l: Int, t: Int, r: Int, b: Int, id: String? = null, text: String? = null, click: Boolean = false, scroll: Boolean = false) =
+            ScreenNode(text, null, id?.let { "com.google.android.apps.maps:id/$it" }, null, Bounds(l, t, r, b), click, false, scroll)
+        fun thumbnail(n: Int, l: Int, t: Int, r: Int, b: Int) =
+            listOf(box(l, t, r, b, "photo_gallery_photo_thumbnail", click = true), box(l, t, r, b, text = "Thumbnail #$n"))
+        val grid = listOf(box(-5, 425, 1241, 1773, "photo_gallery_recyclerview_id", scroll = true), box(-5, 425, 1241, 927, "collection_sets_carousel", scroll = true)) +
+            thumbnail(1, 4, 1098, 612, 1627) + thumbnail(3, 4, 1637, 612, 1773) + thumbnail(2, 622, 1098, 1231, 1773)
+        assertEquals("Thumbnail #1", NodeMatcher.firstPhoto(grid, 1246, 1970)?.text)
+        assertEquals("Thumbnail #2", NodeMatcher.firstPhoto(grid + box(20, 1560, 90, 1600, text = "0:30"), 1246, 1970)?.text)
+        assertNull(NodeMatcher.firstPhoto(grid + box(0, 0, 1248, 1972, "lightbox_view_pager", scroll = true), 1246, 1970)) // one is open
+        assertNull(NodeMatcher.firstPhoto(results, 1247, 1970))
+    }
+
     @Test fun aRowThatFlipsAsAWholeIsASwitch() {
         val row = ScreenNode(null, null, null, null, Bounds(0, 0, 1000, 140), true, false, false)
         val switch = ScreenNode("Dark mode", null, null, null, Bounds(850, 40, 950, 100), false, false, false, checkable = true)

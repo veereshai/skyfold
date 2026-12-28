@@ -25,7 +25,7 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
   | "Show me the screen timeout setting" | Opens that page. Switches are only pointed at, never flipped |
   | "What Android version is this?" | Answers on a card at once. Also battery, storage, time and date |
   | "Search Google Maps for Indian restaurants near me" | Shows them in Maps. "Search YouTube for…" works for other apps |
-  | "Open the first one", "Show me the photos", "Next" | Taps the first result, the thing with that name, or flicks to the next page |
+  | "Open the first one", "Show me the photos", "Next" | Taps the first result (in Maps that can be a sponsored one), the thing with that name, or flicks to the next page. On a grid of photos, "Next" opens the first one |
   | "Which dish do you recommend?" | Answered from the words and the picture on the screen, without tapping anything |
   | "What is the capital of Japan?" | Answered from what the model knows, without the screen. It's a small model, so check facts that matter |
   | "Post on X saying…" | Writes the post, reads it back, and posts only after a spoken yes |

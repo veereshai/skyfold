@@ -349,9 +349,13 @@ class Agent(
         return runModel(command, maxSteps = A_FEW)
     }
 
-    private suspend fun turnPage(next: Boolean): String {
+    private suspend fun turnPage(next: Boolean): String? {
         val nodes = phone.nodes()
         val button = nodes.firstOrNull { it.clickable && it.label.trim().equals(if (next) "next" else "previous", ignoreCase = true) }
+        if (button == null && next) {
+            val (w, h) = phone.screenSize()
+            NodeMatcher.firstPhoto(nodes, w, h)?.let { return if (tapNode(it, nodes, "next") != null) "Opened the first photo." else null }
+        }
         if (button != null) tapNode(button, nodes, "next") else phone.flick(next)
         return if (next) "Went to the next one." else "Went to the previous one."
     }

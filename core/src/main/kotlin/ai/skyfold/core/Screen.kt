@@ -227,6 +227,24 @@ object NodeMatcher {
         return Bounds(near.minOf { it.left }, above + margin, near.maxOf { it.right }, below - margin)
     }
 
+    private val videoLength = Regex("\\b\\d+:\\d\\d\\b")
+
+    /**
+     * The first picture of a grid of thumbnails, or null if one is open already or there's no grid. "Next" on a grid
+     * means this: there's no photo yet to go on from. Videos are left out, since opening one plays it.
+     */
+    fun firstPhoto(nodes: List<ScreenNode>, width: Int, height: Int): ScreenNode? {
+        fun ScreenNode.has(word: String) = "${viewId.orEmpty().substringAfter('/')} ${className.orEmpty()}".contains(word, ignoreCase = true)
+        if (nodes.any { it.scrollable && it.has("pager") && it.bounds.area > width * height / 2 }) return null
+        fun ScreenNode.inside(b: Bounds) = b.contains(bounds.centerX.toFloat(), bounds.centerY.toFloat())
+        val page = Bounds(0, 0, width, height)
+        val boxes = nodes.filter { it.clickable && it.has("thumbnail") && it.inside(page) }
+        if (boxes.size < 2) return null
+        val photos = boxes.filter { box -> nodes.none { it.inside(box.bounds) && videoLength.containsMatchIn(it.label) } }
+        val first = photos.minWithOrNull(compareBy({ it.bounds.top }, { it.bounds.left })) ?: return null
+        return nodes.firstOrNull { it.label.isNotBlank() && it.bounds == first.bounds } ?: first
+    }
+
     /** The whole row or button a label belongs to: the smallest clickable box around it, if there is one. */
     fun row(node: ScreenNode, nodes: List<ScreenNode>): Bounds =
         nodes.filter { it.clickable && it.bounds.contains(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat()) && it.bounds.area >= node.bounds.area }
