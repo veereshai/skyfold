@@ -214,7 +214,8 @@ private class Marks(context: Context, private val dp: Float) : View(context) {
         if (sweep < 1f) return
         // The arrow comes from the side with more room. The tag is at its tail, so they only cover one place.
         val fromAbove = r.top > 110 * dp
-        val x = r.centerX()
+        // On a whole row, stay clear of the names on the left and the switches on the right.
+        val x = if (r.width() > 300 * dp) r.left + r.width() * 0.72f else r.centerX()
         val tip = if (fromAbove) r.top - 4 * dp else r.bottom + 4 * dp
         val back = if (fromAbove) -1 else 1
         canvas.drawLine(x, tip + back * 32 * dp, x, tip, arrowPaint)

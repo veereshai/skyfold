@@ -47,6 +47,20 @@ fun List<ScreenNode>.tapLabel(x: Float, y: Float): String? {
     return (inside.minByOrNull { it.bounds.top } ?: under)?.label
 }
 
+/**
+ * Everything written on the button a tap here would press. A card can hold other buttons, such as "Website" in a
+ * restaurant's card; their words aren't part of it.
+ */
+fun List<ScreenNode>.buttonText(x: Float, y: Float): String {
+    val button = filter { (it.clickable || it.checkable) && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }
+        ?: return at(x, y)?.label.orEmpty()
+    fun ScreenNode.inside(b: Bounds) = b.contains(bounds.centerX.toFloat(), bounds.centerY.toFloat())
+    val others = filter { it.clickable && it.bounds.area < button.bounds.area && it.inside(button.bounds) }
+    return filter { n ->
+        n === button || (n.label.isNotBlank() && n.bounds.area < button.bounds.area && n.inside(button.bounds) && others.none { n.inside(it.bounds) })
+    }.joinToString("\n") { it.label }.trim()
+}
+
 /** Whether a tap here would flip a switch or tick a box. */
 fun List<ScreenNode>.isSwitch(x: Float, y: Float): Boolean {
     val hit = filter { (it.clickable || it.checkable) && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area } ?: return false
@@ -136,7 +150,8 @@ object NodeMatcher {
             n.clickable && !n.editable && w >= wide && h >= height * 0.03 && h <= height * 0.6 &&
                 n.middle().let { (x, y) -> list.contains(x, y) } &&
                 nodes.filter { it.middle().let { (x, y) -> n.bounds.contains(x, y) } }.let { inside ->
-                    inside.any { it.label.isNotBlank() } && inside.none(::isSearch)
+                    // The list itself can have its middle in here too, and Maps calls that one "search_list_layout".
+                    inside.any { it.label.isNotBlank() } && inside.none { it.bounds.area <= n.bounds.area && !it.scrollable && isSearch(it) }
                 }
         }
         val outer = entries.filter { e ->
@@ -146,7 +161,9 @@ object NodeMatcher {
     }
 
     private fun isSearch(n: ScreenNode) =
-        n.editable || Text.tokens("${n.label.take(40)} ${n.viewId.orEmpty().substringAfter('/')}").any { it.startsWith("search") }
+        n.editable || Text.normalize(n.label.take(40)).startsWith("search") || searchId.containsMatchIn(n.viewId.orEmpty().substringAfter('/'))
+
+    private val searchId = Regex("search.*(box|bar|field|edit|input|plate|text|view|button)")
 
     /** The whole line something is on, from its name to its switch, for circling it. */
     fun line(node: ScreenNode, nodes: List<ScreenNode>): Bounds {
@@ -188,6 +205,15 @@ object NodeMatcher {
         // An icon without a name can be anything, so take the model's word for it.
         return line.takeIf { words.isEmpty() || Text.tokens(target).any { it in words } }
     }
+
+    private val looks = Regex("\\b(icon|button|dots|gear|cog|arrow|cross|plus|minus|heart|star|bell|magnifying|hamburger|lines|pencil|trash|bin|thumbs?|corner)\\b")
+
+    /**
+     * Whether a tap at [x], [y] can be what "tap [target]" means. Asked for something that isn't there, the model
+     * picks whatever looks closest, once an advert. Only "the gear icon" and the like may be called something else.
+     */
+    fun couldBe(target: String, x: Float, y: Float, nodes: List<ScreenNode>, width: Int, height: Int): Boolean =
+        looks.containsMatchIn(Text.normalize(target)) || spot(target, x, y, nodes, width, height) != null
 
     /** The row-sized space around a point that has nothing readable in it. */
     private fun gap(x: Float, y: Float, nodes: List<ScreenNode>, width: Int, height: Int): Bounds? {

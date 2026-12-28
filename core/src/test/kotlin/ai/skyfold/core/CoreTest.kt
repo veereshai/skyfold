@@ -204,22 +204,39 @@ class MatcherTest {
     }
 
     /** The Maps results page on the Fold: a scrolling page with a heading, and the list inside it. */
-    @Test fun aHeadingIsNotTheFirstResult() {
-        fun box(l: Int, t: Int, r: Int, b: Int, text: String? = null, click: Boolean = false, scroll: Boolean = false, type: String? = null) =
-            ScreenNode(text, null, null, type, Bounds(l, t, r, b), click, false, scroll)
-        val nodes = listOf(
+    private val results = run {
+        fun box(l: Int, t: Int, r: Int, b: Int, text: String? = null, click: Boolean = false, scroll: Boolean = false, type: String? = null, id: String? = null) =
+            ScreenNode(text, null, id?.let { "com.google.android.apps.maps:id/$it" }, type, Bounds(l, t, r, b), click, false, scroll)
+        listOf(
             box(-7, 1, 1240, 1971, click = true), box(-7, 1, 1240, 1971, scroll = true, type = "android.widget.ScrollView"),
             box(-7, 726, 1062, 884, click = true), box(-7, 783, 787, 873, "Indian restaurants near me"),
-            box(-7, 884, 1240, 1971, scroll = true), box(-7, 884, 1240, 1010, scroll = true), box(459, 884, 714, 1010, "Open now", click = true),
+            box(-7, 884, 1240, 1971, scroll = true, id = "search_list_layout"), box(-7, 884, 1240, 1010, scroll = true), box(459, 884, 714, 1010, "Open now", click = true),
             box(-7, 1010, 1240, 1971, click = true), box(45, 1031, 1187, 1078, "Sponsored, About this ad"), box(224, 1031, 271, 1078, "About this ad", click = true),
             box(45, 1089, 966, 1153, "Curry House"), box(45, 1153, 255, 1209, "4.6 stars"),
             box(-7, 1286, 1240, 1638, click = true, scroll = true, type = "android.widget.HorizontalScrollView"),
-            box(45, 1659, 1187, 1880, "Lunch deals", click = true), box(45, 1913, 371, 1971, "Directions", click = true),
+            box(45, 1659, 1187, 1880, "American, Greek, Indian & More", click = true), box(969, 1775, 1123, 1831, "Visit Site Visit Site"),
+            box(45, 1913, 371, 1971, "Directions", click = true), box(623, 1913, 909, 1971, "Website", click = true),
         )
+    }
+
+    @Test fun aHeadingIsNotTheFirstResult() {
+        val nodes = results
         val first = NodeMatcher.item(1, nodes, 1247, 1970)
         assertEquals(Bounds(-7, 1010, 1240, 1971), first?.bounds)
         assertEquals("Curry House", NodeMatcher.title(first!!, nodes).text)
         assertNull(NodeMatcher.item(2, nodes, 1247, 1970))
+    }
+
+    @Test fun anAdvertIsNotWhatWasAskedFor() {
+        fun could(target: String, x: Float, y: Float) = NodeMatcher.couldBe(target, x, y, results, 1247, 1970)
+        assertFalse(could("purple elephant", 472f, 1750f))
+        assertTrue(could("greek", 472f, 1750f) && could("directions", 200f, 1940f))
+        assertTrue(could("the gear icon", 200f, 1940f)) // icons are often called something else
+        fun check(command: String, x: Float, y: Float) = SafetyPolicy.checkWebsite(command, results.buttonText(x, y))
+        assertIs<Verdict.Confirm>(check("open the first one", 472f, 1750f)) // the advert
+        assertIs<Verdict.Confirm>(check("open the first one", 700f, 1940f)) // the Website button
+        assertEquals(Verdict.Allow, check("open the first one", 500f, 1120f)) // the card, though both are inside it
+        assertEquals(Verdict.Allow, check("tap website", 700f, 1940f))
     }
 
     /** Samsung's Connections page on the Fold, which leaves out the Airplane mode and Ultra-wideband rows. */

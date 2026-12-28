@@ -91,6 +91,17 @@ object SafetyPolicy {
     /** Whether going on to a website is part of what was asked. */
     fun mayOpenWebsites(command: String): Boolean = webWords.containsMatchIn(Text.normalize(command))
 
+    private val webLabels = Regex("\\b(visit (?:the )?(?:web ?)?(?:site|page)|web ?site|open in (?:the )?browser)\\b")
+
+    /**
+     * Asks before a button that leads to a website, unless the person asked for one. [buttonText] is everything
+     * written on it: an advert's "Visit site" is only small print.
+     */
+    fun checkWebsite(command: String, buttonText: String): Verdict =
+        if (!mayOpenWebsites(command) && webLabels.containsMatchIn(Text.normalize(buttonText))) {
+            Verdict.Confirm("That opens a website. Say yes to go ahead.")
+        } else Verdict.Allow
+
     /** Typing is allowed except into fields that look like card or password fields. */
     fun checkType(fieldLabel: String?, screenText: String): Verdict {
         val f = fieldLabel?.let(Text::normalize).orEmpty()

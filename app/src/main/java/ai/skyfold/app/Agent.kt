@@ -21,6 +21,7 @@ import ai.skyfold.core.TapAim
 import ai.skyfold.core.Verdict
 import ai.skyfold.core.allText
 import ai.skyfold.core.at
+import ai.skyfold.core.buttonText
 import ai.skyfold.core.isSwitch
 import ai.skyfold.core.isUnreadable
 import ai.skyfold.core.sameTarget
@@ -129,6 +130,7 @@ class Agent(
 
     private fun clearDrawings() {
         following?.cancel()
+        watching?.cancel()
         hud.clear()
     }
 
@@ -255,19 +257,47 @@ class Agent(
 
     private suspend fun tap(target: String, command: String): String? {
         val nodes = phone.nodes()
-        val node = NodeMatcher.find(target, nodes) ?: return runModel(command, maxSteps = A_FEW, oneTap = true)
-        return tapNode(node, nodes)
+        val node = NodeMatcher.find(target, nodes) ?: return runModel(command, maxSteps = A_FEW, oneTap = true, target = target)
+        return tapNode(node, nodes, command)
+    }
+
+    private var watching: Job? = null
+
+    /**
+     * Call this before a tap that ends a command. An advert can open a website a few seconds later. If nobody asked
+     * for one, this goes back and says so.
+     */
+    private fun watchForWebsite(command: String) {
+        watching?.cancel()
+        if (SafetyPolicy.mayOpenWebsites(command) || phone.inBrowser()) return
+        watching = scope.launch {
+            repeat(20) {
+                delay(200)
+                if (phone.inBrowser()) { leaveWebsite(); return@launch }
+            }
+        }
+    }
+
+    private suspend fun leaveWebsite(): String? {
+        for (i in 1..2) {
+            if (!phone.inBrowser()) break
+            phone.back()
+            delay(800)
+        }
+        return failed(if (phone.inBrowser()) "That opened a website, so I stopped." else "That opened a website, so I went back.")
     }
 
     /** Taps a node after the safety check, and makes sure it did something. */
-    private suspend fun tapNode(node: ScreenNode, nodes: List<ScreenNode>): String? {
+    private suspend fun tapNode(node: ScreenNode, nodes: List<ScreenNode>, command: String): String? {
         if (!allowed(SafetyPolicy.checkTap(node.label, nodes.allText(), phone.onHomeScreen()))) return null
         val x = node.bounds.centerX.toFloat()
         val y = node.bounds.centerY.toFloat()
+        if (!allowed(SafetyPolicy.checkWebsite(command, nodes.buttonText(x, y)))) return null
         val name = node.label.take(60)
         // The safety question can take a while, and the screen may have moved on.
         if (!sameTarget(nodes, phone.nodes(), x, y)) return failed("The screen changed, so I didn't tap $name.")
         hud.tapping(x, y, NodeMatcher.row(node, nodes))
+        watchForWebsite(command)
         phone.tap(x, y)
         phone.waitForIdle()
         if (!phone.reacted()) return failed("I tapped $name, but nothing seems to have changed.")
@@ -280,20 +310,25 @@ class Agent(
         val entry = NodeMatcher.item(number, nodes, w, h) ?: return runModel(command, maxSteps = A_FEW, oneTap = true)
         val title = NodeMatcher.title(entry, nodes)
         if (isSwitch(title, nodes)) return failed("That's a switch, so I left it alone.")
-        return tapNode(title, nodes)
+        return tapNode(title, nodes, command)
     }
 
     private fun isSwitch(node: ScreenNode, nodes: List<ScreenNode>): Boolean =
         nodes.isSwitch(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat())
 
-    /** Looks for something on the screen. A page that was only just opened gets a moment to fill in. */
-    private suspend fun lookFor(find: (List<ScreenNode>) -> ScreenNode?): ScreenNode? {
-        for (i in 1..10) {
-            find(phone.nodes())?.let { return it }
-            if (!phone.justActed()) return null
-            delay(150)
+    /**
+     * Looks for something on the screen. A page that was only just opened gets a moment to fill in and to stop
+     * sliding: until then, things are cut off at the edge of the screen.
+     */
+    private suspend fun lookFor(tries: Int = 12, find: (List<ScreenNode>) -> ScreenNode?): ScreenNode? {
+        var last: ScreenNode? = null
+        for (i in 1..tries) {
+            val node = find(phone.nodes())
+            if (!phone.justActed() || (node != null && node.bounds == last?.bounds)) return node
+            last = node
+            delay(if (node != null) 80 else 150)
         }
-        return null
+        return last
     }
 
     private suspend fun show(target: String, command: String): String? {
@@ -301,7 +336,7 @@ class Agent(
         if (node != null) {
             val nodes = phone.nodes()
             // Showing something isn't changing it.
-            return if (isSwitch(node, nodes)) circle(node, nodes, null, command) else tapNode(node, nodes)
+            return if (isSwitch(node, nodes)) circle(node, nodes, null, command) else tapNode(node, nodes, command)
         }
         // "The photos" of a restaurant are in this app. Without this, the model once went looking in the Gallery.
         if (CommandRouter.isPart(target)) return runModel(command, maxSteps = A_FEW, stay = !phone.onHomeScreen())
@@ -314,7 +349,7 @@ class Agent(
     private suspend fun turnPage(next: Boolean): String {
         val nodes = phone.nodes()
         val button = nodes.firstOrNull { it.clickable && it.label.trim().equals(if (next) "next" else "previous", ignoreCase = true) }
-        if (button != null) tapNode(button, nodes) else phone.flick(next)
+        if (button != null) tapNode(button, nodes, "next") else phone.flick(next)
         return if (next) "Went to the next one." else "Went to the previous one."
     }
 
@@ -330,14 +365,14 @@ class Agent(
         val inMainList = place.action == android.provider.Settings.ACTION_SETTINGS
         val node = findRow(place.labels, inMainList, scroll = !place.unreadable) ?: return point(place.labels.first(), place.section, command)
         val nodes = phone.nodes()
-        return if (open && place.page && !isSwitch(node, nodes)) tapNode(node, nodes) else circle(node, nodes, place.section, command)
+        return if (open && place.page && !isSwitch(node, nodes)) tapNode(node, nodes, command) else circle(node, nodes, place.section, command)
     }
 
     /** Scrolls down, then back up, until a row with one of these names is on the screen. */
     private suspend fun findRow(names: List<String>, inMainList: Boolean, scroll: Boolean): ScreenNode? {
         fun look(nodes: List<ScreenNode>) = names.firstNotNullOfOrNull { NodeMatcher.find(it, nodes, atLeast = 0.87) }
         // Scrolling before the page has filled in would go straight past the row.
-        lookFor(::look)?.let { return it }
+        lookFor(if (scroll) 12 else 4, ::look)?.let { return it }
         if (scroll) for (direction in listOf(ScrollDirection.DOWN, ScrollDirection.UP)) {
             for (i in 1..8) {
                 val before = phone.nodes()
@@ -416,22 +451,31 @@ class Agent(
     private var following: Job? = null
 
     private fun circle(node: ScreenNode, nodes: List<ScreenNode>, section: String?, command: String): String =
-        circle(node.label.lineSequence().first().take(60), NodeMatcher.line(node, nodes), nodes, section, command)
+        circle(node.label.lineSequence().first().take(60), NodeMatcher.line(node, nodes), section, command) { now ->
+            now.filter { it.label == node.label }.minByOrNull { abs(it.bounds.top - node.bounds.top) }?.let { NodeMatcher.line(it, now) }
+        }
 
-    /** Circles something and says where it is. The circle follows the nearest words when the page scrolls. */
+    /** Circles a place without any words of its own. It moves along with the nearest words. */
     private fun circle(name: String, spot: Bounds, nodes: List<ScreenNode>, section: String?, command: String): String {
         val words = nodes.filter { it.label.isNotBlank() && !it.scrollable }.minByOrNull { abs(it.bounds.centerY - spot.centerY) }
+        return circle(name, spot, section, command) { now ->
+            if (words == null) spot
+            else now.filter { it.label == words.label }.minByOrNull { abs(it.bounds.top - words.bounds.top) }?.bounds?.let {
+                val dx = it.left - words.bounds.left
+                val dy = it.top - words.bounds.top
+                Bounds(spot.left + dx, spot.top + dy, spot.right + dx, spot.bottom + dy)
+            }
+        }
+    }
+
+    /** Circles something and says where it is. [find] finds it again after the page has scrolled, or null if it's gone. */
+    private fun circle(name: String, spot: Bounds, section: String?, command: String, find: (List<ScreenNode>) -> Bounds?): String {
         hud.circle(spot)
         following?.cancel()
         following = scope.launch {
             repeat(24) {
                 delay(500)
-                if (words == null) return@repeat
-                val now = phone.nodes().filter { it.label == words.label }.minByOrNull { abs(it.bounds.top - words.bounds.top) }?.bounds
-                if (now == null) { hud.clearCircle(); return@launch }
-                val dx = now.left - words.bounds.left
-                val dy = now.top - words.bounds.top
-                hud.circle(Bounds(spot.left + dx, spot.top + dy, spot.right + dx, spot.bottom + dy))
+                hud.circle(find(phone.nodes()) ?: run { hud.clearCircle(); return@launch })
             }
             hud.clearCircle()
         }
@@ -500,9 +544,13 @@ class Agent(
 
     /**
      * [done] is what the fast path already did for this same command. With [oneTap], the first tap ends it. With
-     * [stay], it ends when the model leaves the app that's open.
+     * [stay], it ends when the model leaves the app that's open. [target] is what "tap …" named, and the only thing
+     * the model may tap then.
      */
-    private suspend fun runModel(task: String, done: List<String> = emptyList(), maxSteps: Int = settings.maxSteps, oneTap: Boolean = false, stay: Boolean = false): String? {
+    private suspend fun runModel(
+        task: String, done: List<String> = emptyList(), maxSteps: Int = settings.maxSteps,
+        oneTap: Boolean = false, stay: Boolean = false, target: String? = null,
+    ): String? {
         if (!modelIsReady()) return null
         val app = phone.frontApp()
         val history = (recentContext() + done).toMutableList()
@@ -513,11 +561,11 @@ class Agent(
         val tried = HashMap<String, Int>()
         var webIsFine = phone.inBrowser() || SafetyPolicy.mayOpenWebsites(task)
         for (step in 1..maxSteps) {
-            if (stay && phone.frontApp() != app) return failed("That isn't in the app that was open, so I stopped.")
             if (!webIsFine && phone.inBrowser()) {
-                if (!allowed(Verdict.Confirm("This opened a website. Say yes to go on there."))) return null
+                if (!allowed(Verdict.Confirm("This opened a website. Say yes to go on there."))) return leaveWebsite()
                 webIsFine = true
             }
+            if (stay && phone.frontApp() != app) return failed("That isn't in the app that was open, so I stopped.")
             _status.value = "Thinking (step $step)…"
             val shot = hud.hiddenWhile { phone.screenshot(maxSide = settings.screenshotSize) }
             val nothing = last?.let { (did, before) ->
@@ -572,7 +620,7 @@ class Agent(
                     speaker.say(msg)
                     return if (action.complete) parsed.summary.ifBlank { "Done." } else null
                 }
-                else -> when (perform(action, shot, parsed.summary, SafetyPolicy.mayFlipSwitches(task))) {
+                else -> when (perform(action, shot, parsed.summary, task, target, oneTap)) {
                     Outcome.DONE -> changes = 0
                     Outcome.SWITCH -> {
                         note("step $step: not touched: that may be a switch, and the command doesn't ask to change anything")
@@ -597,6 +645,7 @@ class Agent(
                 return "Tapped it: ${parsed.summary}"
             }
         }
+        if (!webIsFine && phone.inBrowser()) return leaveWebsite()
         return failed("I stopped after $maxSteps steps.")
     }
 
@@ -606,7 +655,8 @@ class Agent(
      * Runs one model action through the safety policy, but only if the screen still shows what the model saw.
      * That is checked again after the safety question, which can take a while.
      */
-    private suspend fun perform(action: Action, shot: Screenshot, summary: String, switches: Boolean): Outcome {
+    private suspend fun perform(action: Action, shot: Screenshot, summary: String, task: String, target: String?, lastTap: Boolean): Outcome {
+        val switches = SafetyPolicy.mayFlipSwitches(task)
         val w = shot.screenWidth
         val h = shot.screenHeight
         val screenText = { phone.nodes().allText() }
@@ -627,10 +677,17 @@ class Agent(
                 if (!switches && (shot.nodes.isSwitch(x, y) || shot.nodes.isUnreadable(x, y, w, h) && SafetyPolicy.couldBeSwitch(phone.frontApp(), summary))) {
                     return Outcome.SWITCH
                 }
+                if (target != null && !NodeMatcher.couldBe(target, x, y, shot.nodes, w, h)) {
+                    note("not tapped: \"${shot.nodes.buttonText(x, y).take(60)}\" isn't $target")
+                    failed("I can't see $target here.")
+                    return Outcome.STOP
+                }
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return Outcome.STOP
+                if (!allowed(SafetyPolicy.checkWebsite(task, phone.nodes().buttonText(x, y)))) return Outcome.STOP
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 hud.tapping(x, y, shot.nodes.at(x, y)?.let { NodeMatcher.row(it, shot.nodes) })
+                if (lastTap) watchForWebsite(task)
                 when (action) {
                     is Action.Click -> phone.tap(x, y)
                     is Action.DoubleTap -> phone.doubleTap(x, y)
