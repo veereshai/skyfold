@@ -18,6 +18,8 @@ data class ScreenNode(
     val clickable: Boolean,
     val editable: Boolean,
     val scrollable: Boolean,
+    /** A switch, checkbox or radio button: tapping it changes something right away. */
+    val checkable: Boolean = false,
 ) {
     /** Text a person would read for this node. */
     val label: String get() = listOfNotNull(text, description).joinToString(" ").trim()
@@ -44,6 +46,10 @@ fun List<ScreenNode>.tapLabel(x: Float, y: Float): String? {
     }
     return (inside.minByOrNull { it.bounds.top } ?: under)?.label
 }
+
+/** Whether a tap here would flip a switch or tick a box. */
+fun List<ScreenNode>.isSwitch(x: Float, y: Float): Boolean =
+    filter { (it.clickable || it.checkable) && it.bounds.contains(x, y) }.minByOrNull { it.bounds.area }?.checkable == true
 
 /** Whether the same thing is still under a pixel. Digits may differ, because clocks and counters tick. */
 fun sameTarget(before: List<ScreenNode>, now: List<ScreenNode>, x: Float, y: Float): Boolean {
@@ -75,7 +81,8 @@ object NodeMatcher {
         val candidates = nodes.filter { it.label.isNotBlank() && it.bounds.area > 0 }
         val scored = candidates.mapNotNull { node ->
             val s = Text.matchScore(q, Text.normalize(node.label))
-            if (s <= 0.0) null else node to s + if (node.clickable) 0.05 else 0.0
+            // A settings row and the switch on it often share a name. The row is the safe one to mean.
+            if (s <= 0.0) null else node to s + if (node.checkable) -0.03 else if (node.clickable) 0.05 else 0.0
         }
         val best = scored.maxByOrNull { it.second } ?: return null
         return if (best.second >= atLeast) best.first else null
@@ -94,19 +101,39 @@ object NodeMatcher {
         val page = Bounds(0, 0, width, height)
         val list = nodes.filter { it.scrollable && it.bounds.area > page.area / 8 && it.bounds.bottom - it.bounds.top > height / 4 }
             .maxByOrNull { it.bounds.area }?.bounds ?: page
-        val wide = (list.right - list.left) * 0.6
+        // Without a list to go by, an entry only has to fill most of one half of a wide screen.
+        val wide = (list.right - list.left) * if (list == page && width > height) 0.3 else 0.6
         fun ScreenNode.middle() = bounds.centerX.toFloat() to bounds.centerY.toFloat()
         val entries = nodes.filter { n ->
             val w = n.bounds.right - n.bounds.left
             val h = n.bounds.bottom - n.bounds.top
             n.clickable && !n.editable && w >= wide && h >= height * 0.03 && h <= height * 0.6 &&
                 n.middle().let { (x, y) -> list.contains(x, y) } &&
-                nodes.any { it.label.isNotBlank() && it.middle().let { (x, y) -> n.bounds.contains(x, y) } }
+                nodes.filter { it.middle().let { (x, y) -> n.bounds.contains(x, y) } }.let { inside ->
+                    inside.any { it.label.isNotBlank() } && inside.none(::isSearch)
+                }
         }
         val outer = entries.filter { e ->
             entries.none { o -> o !== e && o.bounds.area > e.bounds.area && e.middle().let { (x, y) -> o.bounds.contains(x, y) } }
         }
         return outer.distinctBy { it.bounds }.sortedBy { it.bounds.top }.getOrNull(number - 1)
+    }
+
+    private fun isSearch(n: ScreenNode) =
+        n.editable || Text.tokens("${n.label.take(40)} ${n.viewId.orEmpty().substringAfter('/')}").any { it.startsWith("search") }
+
+    /** The whole line something is on, from its name to its switch, for circling it. */
+    fun line(node: ScreenNode, nodes: List<ScreenNode>): Bounds {
+        val list = nodes.filter { it.scrollable && it.bounds.contains(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat()) }
+            .minByOrNull { it.bounds.area }?.bounds
+        val same = nodes.filter {
+            it.label.isNotBlank() && it.bounds.centerY in node.bounds.top..node.bounds.bottom &&
+                it.bounds.bottom - it.bounds.top <= 3 * (node.bounds.bottom - node.bounds.top) &&
+                (list == null || list.contains(it.bounds.centerX.toFloat(), it.bounds.centerY.toFloat()))
+        }
+        // Without a list, things on the same line may have nothing to do with each other.
+        val parts = if (list == null) listOf(node) else same + node
+        return Bounds(parts.minOf { it.bounds.left }, parts.minOf { it.bounds.top }, parts.maxOf { it.bounds.right }, parts.maxOf { it.bounds.bottom })
     }
 
     /** The words that open an entry: its first text that isn't on some smaller button or photo inside it. */

@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import ai.skyfold.core.Bounds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +26,8 @@ class MicOverlay(private val service: AccessibilityService, private val agent: A
     private val wm = service.getSystemService(WindowManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var root: View? = null
+    private var status: TextView? = null
+    private var homeY: Int? = null
 
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -66,16 +69,37 @@ class MicOverlay(private val service: AccessibilityService, private val agent: A
         attachDragAndTap(mic)
         wm.addView(layout, params)
         root = layout
+        this.status = status
 
         scope.launch {
             agent.status.collect { s ->
                 status.text = s
-                status.visibility = if (s == "Ready") View.GONE else View.VISIBLE
+                status.visibility = if (s == "Ready" || homeY != null) View.GONE else View.VISIBLE
                 (mic.background as GradientDrawable).setColor(
                     if (agent.busy) 0xFFD93025.toInt() else 0xFF1A73E8.toInt(),
                 )
             }
         }
+    }
+
+    /** Moves out of the way of something that's circled, and back when it's null. The answer is on the card meanwhile. */
+    fun avoid(target: Bounds?) {
+        val view = root ?: return
+        val dp = service.resources.displayMetrics.density
+        if (target == null) {
+            params.y = homeY ?: return
+            homeY = null
+        } else {
+            if (homeY == null) homeY = params.y
+            status?.visibility = View.GONE
+            val size = 56 * dp
+            val clear = 64 * dp // room for the arrow and the "Here" tag
+            if (params.y + size < target.top - clear || params.y > target.bottom + clear) return
+            val screen = service.resources.displayMetrics.heightPixels
+            val below = target.bottom + clear
+            params.y = (if (below + size < screen * 0.9f) below else target.top - clear - size).toInt().coerceAtLeast(0)
+        }
+        wm.updateViewLayout(view, params)
     }
 
     private fun attachDragAndTap(v: View) {

@@ -44,6 +44,8 @@ class Hud(private val service: AccessibilityService) {
             topMargin = (56 * dp).toInt()
         })
     }
+    /** Told where the circle is, or null once it's gone, so other things can move out of its way. */
+    var onCircle: (Bounds?) -> Unit = {}
     private val hideCard = Runnable { card.visibility = View.GONE }
 
     fun show() {
@@ -69,6 +71,13 @@ class Hud(private val service: AccessibilityService) {
             root.removeCallbacks(hideCard)
             question.text = asked
             answer.text = text
+            // Keep the card away from the thing that's circled.
+            (card.layoutParams as FrameLayout.LayoutParams).let { p ->
+                val low = marks.circleIsHigh()
+                p.gravity = Gravity.CENTER_HORIZONTAL or if (low) Gravity.BOTTOM else Gravity.TOP
+                p.bottomMargin = if (low) (72 * dp).toInt() else 0
+                card.layoutParams = p
+            }
             card.visibility = View.VISIBLE
             root.postDelayed(hideCard, forMs)
         }
@@ -77,12 +86,19 @@ class Hud(private val service: AccessibilityService) {
     /** Moves the dot to where the tap will land, and boxes the thing being tapped. */
     fun tapping(x: Float, y: Float, target: Bounds?) = marks.tapping(x, y, target)
 
-    fun circle(target: Bounds) = marks.circle(target)
+    fun circle(target: Bounds) {
+        marks.circle(target)
+        onCircle(target)
+    }
 
-    fun clearCircle() = marks.circle(null)
+    fun clearCircle() {
+        marks.circle(null)
+        onCircle(null)
+    }
 
     fun clear() {
         marks.clear()
+        onCircle(null)
         root.removeCallbacks(hideCard)
         card.visibility = View.GONE
     }
@@ -151,13 +167,18 @@ private class Marks(context: Context, private val dp: Float) : View(context) {
     fun circle(target: Bounds?) {
         if (target == null) { circle = null; invalidate(); return }
         val isNew = circle == null
-        circle = RectF(target.left - 8 * dp, target.top - 6 * dp, target.right + 8 * dp, target.bottom + 6 * dp)
+        circle = RectF(
+            (target.left - 14 * dp).coerceAtLeast(5 * dp), target.top - 8 * dp,
+            (target.right + 14 * dp).coerceAtMost(width - 5 * dp), target.bottom + 8 * dp,
+        )
         if (!isNew) { invalidate(); return } // it only moved
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 350
             addUpdateListener { sweep = it.animatedValue as Float; invalidate() }
         }.start()
     }
+
+    fun circleIsHigh(): Boolean = circle.let { it != null && it.centerY() < height * 0.55f }
 
     fun clear() {
         removeCallbacks(hideTap)
@@ -190,7 +211,7 @@ private class Marks(context: Context, private val dp: Float) : View(context) {
         val x = r.centerX()
         val tip = if (fromAbove) r.top - 4 * dp else r.bottom + 4 * dp
         val back = if (fromAbove) -1 else 1
-        canvas.drawLine(x, tip + back * 44 * dp, x, tip, arrowPaint)
+        canvas.drawLine(x, tip + back * 32 * dp, x, tip, arrowPaint)
         canvas.drawLine(x - 10 * dp, tip + back * 12 * dp, x, tip, arrowPaint)
         canvas.drawLine(x + 10 * dp, tip + back * 12 * dp, x, tip, arrowPaint)
         val tagY = if (fromAbove) r.bottom + 20 * dp else r.top - 20 * dp

@@ -19,7 +19,7 @@ class SkyFoldService : AccessibilityService() {
         speaker = Speaker(this)
         val hud = Hud(this).also { it.show(); this.hud = it }
         agent = Agent(phone, LlamaClient { settings.serverUrl }, AndroidSpeechInput(this), speaker, settings, hud, DeviceFacts(this))
-        overlay = MicOverlay(this, agent).also { it.show() }
+        overlay = MicOverlay(this, agent).also { it.show(); hud.onCircle = it::avoid }
         instance = this
         agent.warmUp()
     }

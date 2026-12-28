@@ -65,10 +65,12 @@ class PhoneControl(private val service: AccessibilityService) {
 
     private fun snapshot(): List<Pair<ScreenNode, AccessibilityNodeInfo>> {
         val out = ArrayList<Pair<ScreenNode, AccessibilityNodeInfo>>(256)
-        // Skip our own bubble and app: they repeat the command, so "tap settings" would match itself.
+        // Skip our own bubble and app: they repeat the command, so "tap settings" would match itself. The status bar
+        // only counts while it's pulled down, or "photos" would match a notification icon.
+        val inPanel = service.rootInActiveWindow?.packageName?.toString() == SYSTEM_UI
         val roots = service.windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
             .mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
-            .filter { it.packageName?.toString() != service.packageName }
+            .filter { it.packageName?.toString().let { p -> p != service.packageName && (p != SYSTEM_UI || inPanel) } }
         val rect = Rect()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             if (depth > 60 || out.size > 2000) return
@@ -83,6 +85,7 @@ class PhoneControl(private val service: AccessibilityService) {
                     clickable = n.isClickable,
                     editable = n.isEditable,
                     scrollable = n.isScrollable,
+                    checkable = n.isCheckable,
                 ) to n
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
@@ -100,6 +103,13 @@ class PhoneControl(private val service: AccessibilityService) {
     /** Whether the page, or the thing at [at] on it, is different from when [shot] was taken. */
     fun changedSince(shot: Screenshot, at: Pair<Float, Float>? = null): Boolean =
         page() != shot.page || (at != null && !sameTarget(shot.nodes, nodes(), at.first, at.second))
+
+    private val browsers: Set<String> by lazy {
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
+        service.packageManager.queryIntentActivities(web, PackageManager.MATCH_ALL).map { it.activityInfo.packageName }.toSet()
+    }
+
+    fun inBrowser(): Boolean = frontApp() in browsers
 
     fun frontApp(): String? = service.rootInActiveWindow?.packageName?.toString()
 
@@ -353,6 +363,7 @@ class PhoneControl(private val service: AccessibilityService) {
 
     private companion object {
         const val MAPS = "com.google.android.apps.maps"
+        const val SYSTEM_UI = "com.android.systemui"
     }
 
     private suspend fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean =

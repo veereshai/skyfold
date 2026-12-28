@@ -65,6 +65,8 @@ class LlamaClient(private val baseUrl: () -> String) {
         slot: Int,
         thinking: Boolean,
         maxTokens: Int = 512,
+        /** What the model may write. Null for free text. */
+        grammar: String? = ModelGrammar.forStep(thinking),
         /** Gets everything written so far, each time there's more. Called on a background thread. */
         onText: (String) -> Unit = {},
     ): Reply = withContext(Dispatchers.IO) {
@@ -92,7 +94,7 @@ class LlamaClient(private val baseUrl: () -> String) {
             put("id_slot", slot)
             putJsonObject("chat_template_kwargs") { put("enable_thinking", thinking) }
             put("reasoning_format", "none") // give us exactly what the model wrote
-            put("grammar", ModelGrammar.forStep(thinking))
+            if (grammar != null) put("grammar", grammar)
         }
         val t0 = System.nanoTime()
         val c = open("/v1/chat/completions", "POST")

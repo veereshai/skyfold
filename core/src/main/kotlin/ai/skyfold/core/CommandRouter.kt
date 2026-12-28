@@ -30,6 +30,8 @@ sealed interface Route {
     data object Previous : Route
     /** Write a post on X. It always asks before posting. */
     data class PostOnX(val text: String) : Route
+    /** A general question the model can answer from what it knows, without the screen. */
+    data class Ask(val question: String) : Route
     data class Model(val task: String) : Route
 }
 
@@ -73,6 +75,14 @@ object CommandRouter {
         FactKind.STORAGE to Regex("^how much (?:free |available )?(?:storage|space)(?: space)?(?: is| do i have)?(?: free| left| available)?$|^(?:tell me|show me|find|check) how much (?:free )?(?:storage|space)(?: space)? (?:is|i have) (?:free|left|available)$"),
         FactKind.TIME to Regex("^(?:what time is it|whats the time|what is the time|tell me the time)(?: now)?$"),
         FactKind.DATE to Regex("^(?:whats|what is|tell me) (?:the date|todays date|the date today)$|^what day is (?:it|today)$"),
+    )
+
+    private val askRe = Regex("^(?:what|whats|who|whos|whose|when|why|how|which|define|explain|translate|convert)\\b.*")
+    /** Words that point at this screen, this phone, this person or today, which the model can't know by itself. */
+    private val hereRe = Regex(
+        "\\b(this|these|that|those|here|it|its|they|them|there|screen|page|menu|list|dish|recommend|cheapest|cheaper|most expensive|first|last|next|" +
+            "my|me|i|we|our|you|phone|battery|storage|app|apps|settings?|alarms?|calendar|messages?|emails?|notifications?|photos?|" +
+            "near|nearby|nearest|closest|open|now|today|tonight|tomorrow|yesterday|current|currently|latest|weather|news|score|traffic|price|cost)\\b",
     )
 
     private val scrollRe = Regex("^(?:please )?(?:scroll|swipe)(?:\\s+(up|down|left|right))?$")
@@ -125,6 +135,7 @@ object CommandRouter {
         searchRe.matchEntire(raw)?.let { return Route.Search(it.groupValues[1]) }
         typeRe.matchEntire(orig)?.let { return Route.Type(it.groupValues[1]) }
         tapRe.matchEntire(raw)?.let { return Route.Tap(Text.normalize(it.groupValues[1])) }
+        if (askRe.matches(plain) && !hereRe.containsMatchIn(plain)) return Route.Ask(orig)
         return Route.Model(raw)
     }
 

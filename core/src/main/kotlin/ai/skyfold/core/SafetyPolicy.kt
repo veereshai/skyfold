@@ -12,6 +12,7 @@ sealed interface Verdict {
  * - never tap anything that pays, buys or subscribes;
  * - never act on a screen asking for card details or a payment PIN;
  * - ask before tapping anything that sends, posts, deletes or calls;
+ * - ask before tapping anything that starts an order or a booking;
  * - ask before tapping anything that installs, updates, resets or restarts;
  * - ask before pressing Enter anywhere but a search or address box, since Enter can send.
  */
@@ -31,6 +32,11 @@ object SafetyPolicy {
         "confirm", "accept", "tweet", "upload",
     )
 
+    private val orderLabels = listOf(
+        "order", "order online", "order delivery", "order pickup", "start order", "add to cart", "add to bag", "add to basket",
+        "reserve", "reserve a table", "find a table", "book", "book online", "book a table", "delivery", "takeout", "takeaway",
+        "doordash", "uber eats", "grubhub", "instacart", "opentable", "resy", "rent", "bid", "claim offer", "redeem",
+    )
     private val systemLabels = listOf(
         "update", "updates", "install", "uninstall", "restart", "reboot", "power off", "reset", "erase", "format",
         "clear data", "clear cache", "clear all", "clean", "clean now", "optimize", "optimise", "force stop",
@@ -54,11 +60,24 @@ object SafetyPolicy {
         if (!onHomeScreen && paymentScreenHints.any { screen.contains(it) }) {
             return Verdict.Block("This looks like a payment screen, so I've stopped. You can finish it yourself.")
         }
-        if (label.isNotEmpty() && label !in harmlessLabels && (sendLabels + systemLabels).any { matchesWord(label, it) }) {
+        if (label.isNotEmpty() && label !in harmlessLabels && (sendLabels + orderLabels + systemLabels).any { matchesWord(label, it) }) {
             return Verdict.Confirm("About to tap \"$targetLabel\". Say yes to go ahead.")
         }
         return Verdict.Allow
     }
+
+    private val changeWords = Regex(
+        "\\b(turn|switch|enable|disable|activate|deactivate|toggle|set|change|make|mute|unmute|allow|block|tick|untick|check the|uncheck|select|choose|pick|increase|decrease)\\b",
+    )
+
+    /** Whether the person asked for something to be changed. If not, switches are only there to be read. */
+    fun mayFlipSwitches(command: String): Boolean =
+        changeWords.containsMatchIn(Text.normalize(command).replace(Regex("\\b(is|are|was) set\\b|\\bset to\\b|\\bturned\\b"), " "))
+
+    private val webWords = Regex("\\b(website|web|browser|chrome|firefox|internet|online|google|search|link|page|url|www|com)\\b")
+
+    /** Whether going on to a website is part of what was asked. */
+    fun mayOpenWebsites(command: String): Boolean = webWords.containsMatchIn(Text.normalize(command))
 
     /** Typing is allowed except into fields that look like card or password fields. */
     fun checkType(fieldLabel: String?, screenText: String): Verdict {

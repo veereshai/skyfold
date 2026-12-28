@@ -122,9 +122,16 @@ class CommandRouterTest {
             "Where is NFC?" to Route.Locate("NFC", open = false),
             "Open the clock up and show me the world clock." to Route.OpenApp("the clock", "show me the world clock"),
             "Post on X saying testing skydive from my fold." to Route.PostOnX("testing skydive from my fold."),
-            "What is the capital of Japan?" to Route.Model("What is the capital of Japan"),
+            "What is the capital of Japan?" to Route.Ask("What is the capital of Japan?"),
         )
         for ((said, route) in expected) assertEquals(route, CommandRouter.route(said), said)
+    }
+
+    @Test fun onlyGeneralQuestionsSkipTheScreen() {
+        for (q in listOf("Who wrote Dune?", "how many ounces are in a pound", "What's the boiling point of water")) assertIs<Route.Ask>(CommandRouter.route(q), q)
+        for (q in listOf("what's the weather", "who sent me that message", "how much is the cheapest ramen", "what does this say", "when is my next alarm")) {
+            assertIs<Route.Model>(CommandRouter.route(q), q)
+        }
     }
 
     @Test fun keepsNearbyPhrasesApart() {
@@ -180,7 +187,7 @@ class MatcherTest {
             ScreenNode(text, null, null, null, Bounds(l, t, r, b), !scroll, false, scroll)
         val nodes = listOf(
             box(0, 200, 900, 1900, scroll = true),
-            box(0, 210, 300, 280, "Open now"),
+            box(0, 210, 300, 280, "Open now"), box(0, 205, 900, 290, "Search here"),
             box(20, 300, 880, 900), box(40, 320, 600, 380, "Oorja Indian Dining"), box(40, 780, 300, 860, "Directions"),
             box(20, 920, 880, 1500), box(40, 940, 600, 1000, "The India"),
         )
@@ -188,7 +195,7 @@ class MatcherTest {
         assertEquals(Bounds(20, 920, 880, 1500), NodeMatcher.item(2, nodes, 2160, 1972)?.bounds)
         assertNull(NodeMatcher.item(3, nodes, 2160, 1972))
         val name = node("Oorja", clickable = false).copy(bounds = Bounds(40, 700, 600, 760))
-        assertEquals("Oorja", NodeMatcher.title(nodes[2], nodes + name).text) // not "Directions", which is a button
+        assertEquals("Oorja", NodeMatcher.title(nodes[3], nodes + name).text) // not "Directions", which is a button
         assertEquals(Bounds(20, 300, 880, 900), NodeMatcher.row(name, nodes + name))
         assertEquals("Photo 1 of 20", NodeMatcher.findClearly("photos", listOf(node("Photo 1 of 20"), node("Reviews")))?.text)
         assertNull(NodeMatcher.findClearly("photos", listOf(node("Reviews"))))
@@ -257,6 +264,17 @@ class TapAimTest {
 
     @Test fun leavesGoodTapsAlone() {
         assertNull(aim("Tap 'About phone' to find the Android version.", 300f, 1500f)) // on the row, off the words
+    }
+
+    @Test fun aCommonWordIsNotAName() {
+        // From the Fold: "Search" and "Alarm" pulled good taps onto a search box and a tab.
+        fun button(text: String, l: Int, t: Int, r: Int, b: Int) = ScreenNode(text, null, null, null, Bounds(l, t, r, b), true, false, false)
+        val clock = listOf(button("Alarm", 0, 1700, 300, 1800), button("6:30 AM Every day", 300, 1200, 2000, 1350), button("8:00 AM", 300, 1400, 2000, 1550))
+        assertNull(TapAim.correct("The 6:30 AM alarm switch is off. I will open its row to verify it.", 1500f, 1286f, clock, 2160, 1972))
+        val search = listOf(button("Search", 0, 100, 500, 200), button("What are you looking for?", 0, 1700, 900, 1800))
+        assertNull(TapAim.correct("Search Settings for Android version.", 400f, 1750f, search, 2160, 1972))
+        val rows = listOf(button("Battery", 0, 1000, 900, 1100), button("Display", 0, 1120, 900, 1220))
+        assertEquals("Battery", TapAim.correct("Battery is visible. Open it to see the level.", 400f, 1170f, rows, 2160, 1972)?.text)
     }
 
     @Test fun leavesUnclearOnesAlone() {
@@ -363,6 +381,28 @@ class SafetyPolicyTest {
     @Test fun confirmsSends() {
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Send", "Message"))
         assertIs<Verdict.Confirm>(SafetyPolicy.checkTap("Delete", ""))
+    }
+
+    @Test fun confirmsOrdersAndBookings() {
+        for (l in listOf("Order", "Order online", "DoorDash", "Reserve a table", "Add to cart", "Uber Eats Delivery")) {
+            assertIs<Verdict.Confirm>(SafetyPolicy.checkTap(l, "Maps"), l)
+        }
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Menu", "Maps\nOrder online"))
+    }
+
+    @Test fun switchesAreOnlyFlippedOnRequest() {
+        for (c in listOf("turn on Bluetooth", "set an alarm for 7", "mute the phone")) assertTrue(SafetyPolicy.mayFlipSwitches(c), c)
+        for (c in listOf("tell me if any alarm is on", "tell me what the screen timeout is set to", "is dark mode turned on", "show me the NFC setting")) {
+            assertFalse(SafetyPolicy.mayFlipSwitches(c), c)
+        }
+        val row = ScreenNode("NFC", null, null, null, Bounds(0, 0, 800, 100), true, false, false)
+        val switch = ScreenNode(null, "NFC", null, null, Bounds(800, 0, 1000, 100), true, false, false, checkable = true)
+        val list = ScreenNode(null, null, null, null, Bounds(0, 0, 1000, 900), false, false, true)
+        val nodes = listOf(list, switch, row)
+        assertTrue(nodes.isSwitch(900f, 50f))
+        assertFalse(nodes.isSwitch(300f, 50f))
+        assertEquals(row, NodeMatcher.find("NFC", nodes)) // the row, never the switch with the same name
+        assertEquals(Bounds(0, 0, 1000, 100), NodeMatcher.line(switch, nodes)) // the circle goes around both
     }
 
     @Test fun confirmsSystemChanges() {
