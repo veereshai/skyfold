@@ -10,7 +10,7 @@
 #   NGL=99                model layers to put on DEVICE (99 = all)
 #   POWER=balanced        how hard the NPU runs, from low_power_saver to burst. llama.cpp's own default is burst, which
 #                         asks for full speed for as long as the server is up, even when it's idle
-#   IDLE=600              seconds without a request before the model leaves memory (-1: never). The next request loads
+#   IDLE=180              seconds without a request before the model leaves memory (-1: never). The next request loads
 #                         it again
 #   HEX_ENV="..."         extra GGML_HEXAGON_* settings
 #   WAIT=300              seconds to wait for the model to load
@@ -26,7 +26,7 @@ NGL="${NGL-99}"
 # llama.cpp issue 32994: Qwen3.5-based models like Sico-GUI can write garbage on this chip with shared host buffers.
 HEX_ENV="${HEX_ENV-GGML_HEXAGON_HOSTBUF=0}"
 POWER="${POWER-balanced}"
-IDLE="${IDLE-600}"
+IDLE="${IDLE-180}"
 
 D=/data/local/tmp/llama.cpp
 G=/data/local/tmp/gguf
@@ -36,8 +36,9 @@ ENV="LD_LIBRARY_PATH=$D/lib GGML_HEXAGON_DEVICES=HTP0 GGML_HEXAGON_POWER_MODE=$P
 # --cache-ram 0: by default the server keeps a copy of every earlier prompt, up to 8 GB. SkyFold never goes back to one,
 # and after 360 of them the server held 6.5 GB on the Fold. Each slot's own cache still works without it.
 # Two slots: slot 0 is pinned to agent steps so its prompt cache stays warm. They share the 10240 tokens: a step needs
-# about 3000, and every extra 1000 takes memory from other apps.
-ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl $NGL -np 2 -c 10240 --host 127.0.0.1 --port 8080 --jinja --cache-ram 0 --sleep-idle-seconds $IDLE"
+# about 3000, and every extra 1000 takes memory from other apps. So does room for bigger images than the app sends
+# (at most 1536 px, about 1500 tokens). Loaded, the server still takes about 5 GB.
+ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl $NGL -np 2 -c 10240 --host 127.0.0.1 --port 8080 --jinja --cache-ram 0 --image-max-tokens 1500 --sleep-idle-seconds $IDLE"
 
 # The [l] keeps pkill from matching the shell that runs it. Wait until the old server is really gone,
 # or the health check below could be answered by it.
