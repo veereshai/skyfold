@@ -34,9 +34,10 @@ LOG=/data/local/tmp/skyfold-server.log
 CL=/data/local/tmp/skyfold-clcache   # keeps compiled GPU kernels, so only the first GPU start is slow
 ENV="LD_LIBRARY_PATH=$D/lib GGML_HEXAGON_DEVICES=HTP0 GGML_HEXAGON_POWER_MODE=$POWER GGML_OPENCL_KERNEL_CACHE_DIR=$CL MTMD_BACKEND_DEVICE=$VISION_DEVICE $HEX_ENV"
 # --cache-ram 0: by default the server keeps a copy of every earlier prompt, up to 8 GB. SkyFold never goes back to one,
-# and the Fold ran out of memory after an evening of commands. Each slot's own cache still works without it.
-# Two slots: slot 0 is pinned to agent steps so its prompt cache stays warm.
-ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl $NGL -np 2 -c 16384 --host 127.0.0.1 --port 8080 --jinja --cache-ram 0 --sleep-idle-seconds $IDLE"
+# and after 360 of them the server held 6.5 GB on the Fold. Each slot's own cache still works without it.
+# Two slots: slot 0 is pinned to agent steps so its prompt cache stays warm. They share the 10240 tokens: a step needs
+# about 3000, and every extra 1000 takes memory from other apps.
+ARGS="-m $G/Sico-GUI-4B.$QUANT.gguf --mmproj $G/Sico-GUI-4B.mmproj-Q8_0.gguf --device $DEVICE -ngl $NGL -np 2 -c 10240 --host 127.0.0.1 --port 8080 --jinja --cache-ram 0 --sleep-idle-seconds $IDLE"
 
 # The [l] keeps pkill from matching the shell that runs it. Wait until the old server is really gone,
 # or the health check below could be answered by it.
