@@ -8,7 +8,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -17,6 +19,8 @@ interface SpeechInput {
     /** Listens for one command; null if nothing was heard. [onWords] gets the words so far. Call on the main thread. */
     suspend fun listen(onWords: (String) -> Unit = {}): String?
     fun cancel()
+    /** Why the last [listen] couldn't hear anything at all, or null if it was only quiet. */
+    val problem: String?
 }
 
 /**
@@ -25,6 +29,8 @@ interface SpeechInput {
  */
 class AndroidSpeechInput(private val context: Context) : SpeechInput {
     private var recognizer: SpeechRecognizer? = null
+    override var problem: String? = null
+        private set
 
     override suspend fun listen(onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
         val r = if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
@@ -40,9 +46,19 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
         }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
+                problem = null
                 finish(results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
             }
-            override fun onError(error: Int) = finish(null)
+            override fun onError(error: Int) {
+                problem = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "SkyFold isn't allowed to use the microphone."
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                        "Offline speech for your language isn't on this phone yet."
+                    else -> "Speech recognition isn't working right now (error $error)."
+                }
+                finish(null)
+            }
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -82,14 +98,33 @@ class Speaker(context: Context) {
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String) {}
-            override fun onDone(id: String) { waiting.remove(id)?.invoke() }
+            override fun onDone(id: String) = over(id)
+            override fun onStop(id: String, interrupted: Boolean) = over(id)
             @Deprecated("Deprecated in Java")
-            override fun onError(id: String) { waiting.remove(id)?.invoke() }
+            override fun onError(id: String) = over(id)
         })
     }
 
+    private fun over(id: String) {
+        if (current == id) current = null
+        waiting.remove(id)?.invoke()
+    }
+
+    /** What's being said now. */
+    @Volatile private var current: String? = null
+
+    private fun speak(id: String, text: String) {
+        current = id
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) over(id)
+    }
+
     fun say(text: String) {
-        if (ready) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "say")
+        if (ready) speak("s" + System.nanoTime(), text)
+    }
+
+    /** Waits until nothing is being said, so the mic doesn't hear it. */
+    suspend fun awaitQuiet() {
+        withTimeoutOrNull(60_000) { while (current != null) delay(50) }
     }
 
     /** Speaks and returns once speech has finished, so the mic doesn't hear it. */
@@ -98,11 +133,15 @@ class Speaker(context: Context) {
         val id = "w" + System.nanoTime()
         suspendCancellableCoroutine<Unit> { cont ->
             waiting[id] = { if (cont.isActive) cont.resume(Unit) }
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            speak(id, text)
             cont.invokeOnCancellation { waiting.remove(id); tts.stop() }
         }
     }
 
-    fun stop() = tts.stop()
+    fun stop() {
+        current = null
+        tts.stop()
+    }
+
     fun shutdown() = tts.shutdown()
 }

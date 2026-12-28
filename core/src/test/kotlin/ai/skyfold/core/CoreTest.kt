@@ -90,6 +90,10 @@ class CommandRouterTest {
         assertEquals(Route.Search("cheap ramen"), CommandRouter.route("search for cheap ramen"))
     }
 
+    @Test fun endsTheConversation() {
+        for (c in listOf("Stop.", "stop listening", "Bye", "That's all.")) assertEquals(Route.Stop, CommandRouter.route(c), c)
+    }
+
     @Test fun splitsOpenAndTheRest() {
         assertEquals(
             Route.OpenApp("uber eats", "find the cheapest ramen"),

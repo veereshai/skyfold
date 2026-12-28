@@ -27,21 +27,28 @@ import ai.skyfold.core.isUnreadable
 import ai.skyfold.core.sameTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
+/** What SkyFold is doing: nothing, waiting for a command, waiting with the mic off, or carrying one out. */
+enum class Mode { OFF, LISTENING, MUTED, WORKING }
+
 /**
- * Runs one spoken command. Fast path first (accessibility tree only, no model);
+ * Listens for spoken commands and runs them, from [toggle] until it's been quiet for a while. Fast path first (accessibility tree only, no model);
  * the Sico-GUI model only runs when the fast path can't handle the command.
  */
 class Agent(
@@ -55,7 +62,9 @@ class Agent(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
-    private val _status = MutableStateFlow("Ready")
+    private val _mode = MutableStateFlow(Mode.OFF)
+    val mode: StateFlow<Mode> = _mode
+    private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
     val busy: Boolean get() = job?.isActive == true
 
@@ -71,34 +80,118 @@ class Agent(
         }
     }
 
-    /** Tap the mic: listen for one command, then run it. */
-    fun listenAndRun() {
-        if (busy) { stop(); return }
-        job = scope.launch {
-            _status.value = "Listening…"
-            note("mic tapped, listening")
-            val heard = speech.listen { _status.value = "“$it…”" }?.trim()
-            // Very short results are usually background noise picked up after an accidental tap.
-            if (heard.isNullOrBlank() || heard.length < 3) {
-                note("heard nothing usable: '${heard.orEmpty()}'")
-                _status.value = "Didn't catch that"
-                return@launch
+    /** Replaces whatever is running. */
+    private fun start(block: suspend CoroutineScope.() -> Unit) {
+        job?.cancel()
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } finally {
+                if (job === coroutineContext[Job]) _mode.value = Mode.OFF
             }
-            note("heard: '$heard'")
-            execute(heard)
         }
+        job = next
+        next.start()
+    }
+
+    /** The side button, the quick panel or the app icon: starts listening, or stops if SkyFold is in use. */
+    fun toggle() {
+        if (busy) { stop(); return }
+        if (phone.isLocked()) return // nobody should be able to talk a locked phone into anything
+        note("started, listening")
+        start { converse() }
+    }
+
+    private val muted = MutableStateFlow(false)
+    /** The part of the conversation that a tap on the bar ends: listening, or the command that's running. */
+    private var turn: Job? = null
+
+    /** A tap on the bar: mutes or unmutes the mic, or stops the command that's running. */
+    fun tapped() {
+        when (_mode.value) {
+            Mode.LISTENING -> { muted.value = true; turn?.cancel() }
+            Mode.MUTED -> muted.value = false
+            Mode.WORKING -> turn?.let {
+                it.cancel()
+                speaker.stop()
+                clearDrawings()
+                _status.value = "Stopped"
+            } ?: stop()
+            Mode.OFF -> Unit
+        }
+    }
+
+    /** Runs [block] so that a tap can end it without ending the conversation. */
+    private suspend fun takeTurn(block: suspend () -> Unit) = coroutineScope {
+        val mine = launch(start = CoroutineStart.LAZY) { block() }
+        turn = mine
+        mine.join()
+        turn = null
+    }
+
+    /** Takes one command after another, until it has been quiet for a while. */
+    private suspend fun converse() {
+        muted.value = false
+        var quietSince = SystemClock.elapsedRealtime()
+        var failures = 0
+        var showing = 0L // when the last result came up, to leave it readable
+        while (true) {
+            if (muted.value) {
+                _status.value = "Muted"
+                _mode.value = Mode.MUTED
+                withTimeoutOrNull(MUTED_MS) { muted.first { !it } } ?: break
+                quietSince = SystemClock.elapsedRealtime()
+                showing = 0
+            }
+            val began = SystemClock.elapsedRealtime()
+            if (began - showing > READ_MS) _status.value = "Listening"
+            _mode.value = Mode.LISTENING
+            var heard: String? = null
+            var problem: String? = null
+            takeTurn {
+                try {
+                    heard = speech.listen { _status.value = it }
+                    problem = speech.problem
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    problem = "Speech recognition isn't working right now (${e::class.simpleName})."
+                }
+            }
+            if (muted.value) continue
+            val now = SystemClock.elapsedRealtime()
+            val said = heard?.trim().orEmpty()
+            if (said.length < 2) {
+                val reason = problem
+                if (reason == null) failures = 0 else {
+                    note("not listening: $reason")
+                    if (++failures >= 3) { failed(reason); break }
+                    delay(300)
+                }
+                if (now - quietSince > QUIET_MS) { _status.value = ""; break }
+                continue
+            }
+            failures = 0
+            note("heard: '$said'")
+            _mode.value = Mode.WORKING
+            takeTurn { execute(said); speaker.awaitQuiet() }
+            showing = SystemClock.elapsedRealtime()
+            quietSince = showing
+        }
+        note("stopped listening")
     }
 
     /** Runs a command typed on SkyFold's own screen, once that screen is out of the way. */
     fun run(command: String) {
         note("typed: '$command'")
         if (command.isBlank()) { _status.value = "Type a command first"; return }
-        job?.cancel()
-        job = scope.launch {
+        start {
+            _status.value = command
+            _mode.value = Mode.WORKING
             if (!phone.waitForOwnScreenToLeave()) {
                 note("not run: SkyFold's own screen is still in front")
                 _status.value = "Leave this screen first, then try again"
-                return@launch
+                return@start
             }
             if (command.trim().equals("debug screen", ignoreCase = true)) logScreen() else execute(command)
         }
@@ -123,7 +216,7 @@ class Agent(
         speech.cancel()
         speaker.stop()
         clearDrawings()
-        _status.value = "Stopped"
+        _status.value = ""
     }
 
     fun close() = scope.cancel()
@@ -132,19 +225,6 @@ class Agent(
         following?.cancel()
         watching?.cancel()
         hud.clear()
-    }
-
-    /** Checks the model's eyesight up front, which also caches the system prompt for the first command. */
-    fun warmUp() {
-        scope.launch {
-            try {
-                if (llama.health()) modelSeesTheScreen()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                note("warm-up failed: ${e.message}")
-            }
-        }
     }
 
     private val eyeTestLock = Mutex()
@@ -780,6 +860,11 @@ class Agent(
             "Answer in one or two short sentences, in plain text. When asked to recommend or choose, name one item exactly as it is written there and say why. " +
             "Never make up an item. If the screen doesn't show what the question needs, reply only $NOT_HERE."
         private const val PHOTO_SIZE = 1536
+        /** How long it keeps listening when nobody says anything. */
+        private const val QUIET_MS = 20_000L
+        private const val MUTED_MS = 2 * 60_000L
+        /** How long a result stays on the bar before it says "Listening" again. */
+        private const val READ_MS = 4_000L
         /** How far the model may go when it only has to find something a shortcut couldn't. */
         private const val A_FEW = 5
         /** How long a finished command stays in the model's context for follow-ups. */

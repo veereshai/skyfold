@@ -26,6 +26,11 @@ class Settings(context: Context) {
         get() = prefs.getInt("screenshot_size", 1024)
         set(v) = prefs.edit().putInt("screenshot_size", v).apply()
 
+    /** Whether the floating mic button stays on the screen. Without it, SkyFold only shows while it's in use. */
+    var micButton: Boolean
+        get() = prefs.getBoolean("mic_button", false)
+        set(v) = prefs.edit().putBoolean("mic_button", v).apply()
+
     var maxSteps: Int
         get() = prefs.getInt("max_steps", 15)
         set(v) = prefs.edit().putInt("max_steps", v).apply()

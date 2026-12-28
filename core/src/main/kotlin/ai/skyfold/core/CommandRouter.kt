@@ -40,7 +40,7 @@ sealed interface Route {
 enum class FactKind { ANDROID_VERSION, BATTERY, STORAGE, TIME, DATE }
 
 object CommandRouter {
-    private val stopWords = setOf("stop", "cancel", "abort", "never mind", "nevermind", "halt")
+    private val stopWords = setOf("stop", "cancel", "abort", "never mind", "nevermind", "halt", "bye", "goodbye", "that s all", "stop listening")
 
     // Matched against the original words, so names and typed text keep their case and punctuation.
     private fun re(pattern: String) = Regex("^(?:please )?$pattern$", RegexOption.IGNORE_CASE)

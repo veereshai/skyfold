@@ -48,15 +48,15 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
   card or PIN screens, and asks for a spoken "yes" before anything that orders, books, sends, posts, deletes, calls,
   installs, updates, resets or restarts, before going on to a website you didn't ask for, and before pressing Enter
   outside a search box. The model can't tap a switch unless the command asks to change something, and in
-  Settings it also can't tap a spot that Android doesn't describe, since that may be a switch. Tapping the mic
-  button while it's working stops it before its next action.
+  Settings it also can't tap a spot that Android doesn't describe, since that may be a switch. Tapping the bar
+  while it's working stops it before its next action. It won't start on a locked phone.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `core/` | Pure Kotlin, unit tested: Sico-GUI prompts and action parser, fast-path router, app and node matching, safety policy |
-| `app/` | Android app: accessibility service, floating mic button, model client, agent loop, setup screen |
+| `app/` | Android app: accessibility service, the bar and drawings on the screen, model client, agent loop, setup screen |
 | `scripts/` | Build llama.cpp for the NPU, prepare the model, start the server on the phone |
 
 ## Setup
@@ -75,7 +75,15 @@ You need a Mac or Linux computer with Docker, git, cmake, curl, adb and Android 
    Microsoft's own harness. If this works, the model side is good.
 5. **App:** open this folder in Android Studio and run the `app` configuration on the phone. In the app:
    turn on *SkyFold voice control* in Accessibility settings, allow the microphone, and tap *Check model server*.
-6. Tap the floating blue mic and speak.
+6. Start SkyFold and speak. Nothing of it stays on the screen while you aren't using it. Start it with any of these:
+   - **Side button:** Settings > Advanced features > Side button > Double press, and choose SkyFold.
+   - **Quick panel:** tap *Add SkyFold to the quick panel* on the setup screen.
+   - **App icon:** tap SkyFold. Hold the icon for *SkyFold setup*, which has the test box and the log.
+   - **Digital assistant:** choose SkyFold as the phone's assistant app, in place of Gemini or Bixby.
+
+   A bar at the top says what it hears and does, and it listens for your next command after each one. Tap the bar to
+   mute, or to stop a command. Hold it to end, or say "stop". It also ends after 20 quiet seconds. If you'd rather have
+   a mic button on the screen all the time, turn that on in the setup screen.
 
 ## Speed and accuracy
 

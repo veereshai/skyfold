@@ -4,13 +4,14 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 
-/** The accessibility service: owns the agent and the floating mic button. */
+/** The accessibility service: owns the agent and everything it draws. */
 class SkyFoldService : AccessibilityService() {
     lateinit var agent: Agent
         private set
     private lateinit var phone: PhoneControl
     private lateinit var speaker: Speaker
     private var overlay: MicOverlay? = null
+    private var pill: Pill? = null
     private var hud: Hud? = null
 
     override fun onServiceConnected() {
@@ -19,15 +20,22 @@ class SkyFoldService : AccessibilityService() {
         speaker = Speaker(this)
         val hud = Hud(this).also { it.show(); this.hud = it }
         agent = Agent(phone, LlamaClient { settings.serverUrl }, AndroidSpeechInput(this), speaker, settings, hud, DeviceFacts(this))
-        overlay = MicOverlay(this, agent).also {
-            it.show()
-            hud.onCircle = it::avoid
-            hud.alsoHide = { it.view }
-            phone.letThrough = it::letThrough
+        val pill = Pill(this, agent).also { this.pill = it }
+        showMicButton(settings.micButton)
+        hud.onCircle = { overlay?.avoid(it); pill.avoid(it) }
+        hud.alsoHide = { listOfNotNull(overlay?.view, pill.view) }
+        phone.letThrough = { x, y, touch ->
+            pill.letThrough(x, y) { overlay?.letThrough(x, y, touch) ?: touch() }
         }
         instance = this
-        agent.warmUp()
     }
+
+    fun showMicButton(on: Boolean) {
+        overlay?.hide()
+        overlay = if (on) MicOverlay(this, agent).also { it.show() } else null
+    }
+
+    fun closePanel() = phone.closePanel()
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (::phone.isInitialized) {
@@ -59,6 +67,8 @@ class SkyFoldService : AccessibilityService() {
         if (instance === this) instance = null
         overlay?.hide()
         overlay = null
+        pill?.close()
+        pill = null
         hud?.close()
         hud = null
         if (::agent.isInitialized) agent.close()

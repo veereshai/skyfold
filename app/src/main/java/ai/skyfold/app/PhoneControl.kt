@@ -3,6 +3,7 @@ package ai.skyfold.app
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -261,7 +262,7 @@ class PhoneControl(private val service: AccessibilityService) {
 
     // ---- Acting ----
 
-    /** Makes sure a touch at a place lands on the app and not on our own mic button. */
+    /** Makes sure a touch at a place lands on the app and not on something of ours. */
     var letThrough: suspend (Float, Float, suspend () -> Boolean) -> Boolean = { _, _, touch -> touch() }
 
     suspend fun tap(x: Float, y: Float) = gesture(x, y, stroke(x, y, x, y, 0, 40))
@@ -305,6 +306,8 @@ class PhoneControl(private val service: AccessibilityService) {
             else -> null
         }
     }
+
+    fun isLocked(): Boolean = service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     /** Closes the notifications if something pulled them down. */
     fun closePanel() {

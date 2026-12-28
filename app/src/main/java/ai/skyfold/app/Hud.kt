@@ -41,7 +41,7 @@ class Hud(private val service: AccessibilityService) {
     private val root = FrameLayout(service).apply {
         addView(marks, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         addView(card, FrameLayout.LayoutParams((420 * dp).toInt(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = (56 * dp).toInt()
+            topMargin = (96 * dp).toInt() // below the bar that shows what SkyFold hears
         })
     }
     /** Told where the circle is, or null once it's gone, so other things can move out of its way. */
@@ -103,22 +103,22 @@ class Hud(private val service: AccessibilityService) {
         card.visibility = View.GONE
     }
 
-    /** Something else of ours to leave out of screenshots. The model once tapped our own mic button. */
-    var alsoHide: () -> View? = { null }
+    /** Other things of ours to leave out of screenshots. The model once tapped our own mic button. */
+    var alsoHide: () -> List<View> = { emptyList() }
 
     /** Takes everything of ours off the screen for a screenshot, so the model never sees it. */
     suspend fun <T> hiddenWhile(block: suspend () -> T): T {
         val other = alsoHide()
         val drawn = card.visibility == View.VISIBLE || !marks.isEmpty
-        if (!drawn && other == null) return block()
+        if (!drawn && other.isEmpty()) return block()
         if (drawn) root.visibility = View.INVISIBLE
-        other?.alpha = 0f // still there for a tap that means "stop"
+        other.forEach { it.alpha = 0f } // still there for a tap that means "stop"
         try {
             delay(60) // a few frames, so the screen has really been redrawn without them
             return block()
         } finally {
             root.visibility = View.VISIBLE
-            other?.alpha = 1f
+            other.forEach { it.alpha = 1f }
         }
     }
 }
