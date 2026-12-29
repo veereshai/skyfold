@@ -133,6 +133,11 @@ object SafetyPolicy {
         return Verdict.Confirm("About to press Enter, which may send this. Say yes to go ahead.")
     }
 
+    /** Whether [command] asks for a search and [fieldLabel] is where one is typed, so that Enter would start it. */
+    fun isSearch(command: String, fieldLabel: String?): Boolean =
+        Regex("\\b(search|find|look for|look up)\\b").containsMatchIn(Text.normalize(command)) &&
+            fieldLabel?.let(Text::normalize)?.let { f -> searchFieldHints.any { matchesWord(f, it) } } == true
+
     private val yes = Regex("\\b(yes|yeah|yep|go ahead|do it|confirm|sure)\\b")
     private val no = Regex("\\b(no|nope|not|don t|dont|stop|cancel|wait|never)\\b")
 

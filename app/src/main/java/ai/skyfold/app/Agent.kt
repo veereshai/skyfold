@@ -338,7 +338,8 @@ class Agent(
         is Route.Navigate -> navigate(route, command)
         is Route.Tap -> tap(route.target, command)
         is Route.Type -> type(route.text, command)
-        is Route.Search -> search(route.query, command)
+        is Route.Search ->
+            if (phone.inMaps()) runRoute(Route.MapsSearch(route.query), command) else search(route.query, command)
         is Route.MapsSearch ->
             if (phone.searchMaps(route.query)) { _status.value = "Maps: ${route.query}"; "Searched Maps for \"${route.query}\"." } else runModel(command)
         is Route.Fact -> answer(command, withContext(Dispatchers.IO) { facts.answer(route.kind) })
@@ -686,6 +687,7 @@ class Agent(
         var stuck = 0
         var last: Pair<Action, Screenshot>? = null
         val tried = HashMap<String, Int>()
+        var typed = false // whether the last thing it did was to type
         var webIsFine = phone.inBrowser() || SafetyPolicy.mayOpenWebsites(task)
         for (step in 1..maxSteps) {
             if (!webIsFine && phone.inBrowser()) {
@@ -746,6 +748,11 @@ class Agent(
                     return answer(task, action.text)
                 }
                 is Action.Status -> {
+                    // It sometimes calls a search done with the words typed but Enter not pressed.
+                    if (action.complete && typed && SafetyPolicy.isSearch(task, phone.focusedFieldLabel()) && pressEnter()) {
+                        note("step $step: pressed Enter to start the search")
+                        phone.waitForIdle()
+                    }
                     val msg = if (action.complete) "Done." else "I couldn't do that."
                     _status.value = msg
                     speaker.say(msg)
@@ -773,7 +780,7 @@ class Agent(
                 }
             }
             history += parsed.summary.ifBlank { describe(action) }
-            if (action !is Action.Wait) last = action to shot
+            if (action !is Action.Wait) { last = action to shot; typed = action is Action.InputText }
             phone.waitForIdle()
             // "Tap Display" is one tap. Letting the model go on from there is how it once ended up on an order page.
             if (oneTap && action is Action.Click) {

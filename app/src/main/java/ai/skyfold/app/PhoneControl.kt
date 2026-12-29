@@ -378,6 +378,8 @@ class PhoneControl(private val service: AccessibilityService) {
         )
     }
 
+    fun inMaps(): Boolean = frontApp() == MAPS
+
     /** Shows places in Google Maps, or any maps app. */
     fun searchMaps(query: String): Boolean {
         val q = Uri.encode(query)

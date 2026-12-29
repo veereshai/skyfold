@@ -619,6 +619,8 @@ class SafetyPolicyTest {
         assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Search for something to buy", "Marketplace"))
         assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Write a reply", "Chat", textField = true))
         assertIs<Verdict.Block>(SafetyPolicy.checkTap("Buy", "Marketplace"))
+        assertTrue(SafetyPolicy.isSearch("Search for audio file", "What do you want to buy?"))
+        assertTrue(!SafetyPolicy.isSearch("tell Sam I'm late", "Search") && !SafetyPolicy.isSearch("find Sam and say hi", "Message") && !SafetyPolicy.isSearch("search for cats", null))
         assertIs<Verdict.Block>(SafetyPolicy.checkTap("Search", "Card number", textField = true))
 
         fun node(l: Int, r: Int, text: String, click: Boolean, edit: Boolean) = ScreenNode(text, null, null, null, Bounds(l, 0, r, 100), click, edit, false)
