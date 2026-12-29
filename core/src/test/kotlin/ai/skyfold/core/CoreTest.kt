@@ -194,6 +194,7 @@ class CommandRouterTest {
             "I want you to go back" to Route.Back,
             "Would you navigate to Reston for me?" to Route.Navigate("Reston", start = true),
             "can you stop" to Route.Stop,
+            "You search for audio file" to Route.Search("audio file"), // the first word is easily missed
             "Can you recommend a dish?" to Route.AskScreen("recommend a dish?"),
             "Type can you call me please." to Route.Type("can you call me please."),
             "Can you go to sleep mode and text Sam" to Route.OpenApp("sleep mode", "text Sam"),
@@ -609,5 +610,19 @@ class SafetyPolicyTest {
         assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Payments info", ""))
         assertEquals(Verdict.Allow, SafetyPolicy.checkTap(null, "Home"))
         assertTrue(SafetyPolicy.checkType("Search", "") == Verdict.Allow)
+    }
+
+    @Test fun letsSearchFieldsBeTapped() {
+        // Facebook Marketplace's search box
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("What do you want to buy?", "Marketplace"))
+        assertEquals(Verdict.Allow, SafetyPolicy.checkEnter("What do you want to buy?", "Marketplace"))
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Search for something to buy", "Marketplace"))
+        assertEquals(Verdict.Allow, SafetyPolicy.checkTap("Write a reply", "Chat", textField = true))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Buy", "Marketplace"))
+        assertIs<Verdict.Block>(SafetyPolicy.checkTap("Search", "Card number", textField = true))
+
+        fun node(l: Int, r: Int, text: String, click: Boolean, edit: Boolean) = ScreenNode(text, null, null, null, Bounds(l, 0, r, 100), click, edit, false)
+        val chat = listOf(node(0, 1000, "Write a reply", true, true), node(900, 1000, "Send", true, false))
+        assertTrue(chat.isTextField(400f, 50f) && !chat.isTextField(950f, 50f) && !chat.isTextField(400f, 500f))
     }
 }

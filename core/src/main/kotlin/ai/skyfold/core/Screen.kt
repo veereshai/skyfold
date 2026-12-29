@@ -32,6 +32,13 @@ fun List<ScreenNode>.allText(): String = joinToString("\n") { it.label }.trim()
 fun List<ScreenNode>.at(x: Float, y: Float): ScreenNode? =
     filter { it.bounds.contains(x, y) && it.label.isNotBlank() }.minByOrNull { it.bounds.area }
 
+/** Whether a tap here would only put the cursor in a text field, and not press a button inside or over it. */
+fun List<ScreenNode>.isTextField(x: Float, y: Float): Boolean {
+    val under = filter { it.bounds.contains(x, y) }
+    val field = under.filter { it.editable }.minByOrNull { it.bounds.area } ?: return false
+    return under.none { it.clickable && it.bounds.area < field.bounds.area }
+}
+
 /**
  * What a tap here would press, for the safety check. A button is often an unlabelled box around its text, so a tap
  * on its edge isn't on any words. Then this is the first label inside the box.

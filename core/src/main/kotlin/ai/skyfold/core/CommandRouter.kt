@@ -127,7 +127,7 @@ object CommandRouter {
 
     /** "Can you …" and "hey, could you please …" add nothing. */
     private val politeStart = Regex(
-        "^(?:(?:hey|hi|ok|okay|um|uh|please)\\b[, ]+)*(?:(?:(?:can|could|would|will) you(?: please)?|i(?:'d| would) like you to|i (?:want|need) you to)\\s+)?(?:please\\s+)?",
+        "^(?:(?:hey|hi|ok|okay|um|uh|please)\\b[, ]+)*(?:(?:(?:can |could |would |will )?you(?: please)?|i(?:'d| would) like you to|i (?:want|need) you to)\\s+)?(?:please\\s+)?",
         RegexOption.IGNORE_CASE,
     )
     private val politeEnd = Regex("[, ]+(?:for me|please|for me,? please)\\s*[.!?]*$", RegexOption.IGNORE_CASE)

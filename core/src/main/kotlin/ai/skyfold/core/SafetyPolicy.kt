@@ -45,14 +45,17 @@ object SafetyPolicy {
     /** Rows in Settings that only open a page. The buttons that act are on that page. */
     private val harmlessLabels = setOf("software update", "software updates")
 
-    private val searchFieldHints = listOf("search", "url", "address bar", "find", "where to", "destination")
+    private val searchFieldHints = listOf("search", "url", "address bar", "find", "where to", "destination", "what do you want to buy", "looking for")
+    /** What search boxes say. "What do you want to buy?" is Marketplace's, and buys nothing. */
+    private val searchPrompt = Regex("^(?:search\\b.*|what do you want to buy|what are you looking for|.*\\bwhat you re looking for)$")
 
     /**
      * [targetLabel] is the text of the node under the tap, if known. On the launcher the names of
      * payment apps are just icons, so [onHomeScreen] skips the payment-screen check, not the label check.
+     * A tap on a [textField] only starts typing, whatever its hint says.
      */
-    fun checkTap(targetLabel: String?, screenText: String, onHomeScreen: Boolean = false): Verdict {
-        val label = targetLabel?.let(Text::normalize).orEmpty()
+    fun checkTap(targetLabel: String?, screenText: String, onHomeScreen: Boolean = false, textField: Boolean = false): Verdict {
+        val label = targetLabel?.let(Text::normalize).orEmpty().takeUnless { textField || searchPrompt.matches(it) }.orEmpty()
         val screen = Text.normalize(screenText)
         if (label.isNotEmpty() && payLabels.any { matchesWord(label, it) }) {
             return Verdict.Block("I won't tap \"$targetLabel\": I don't make payments or purchases.")

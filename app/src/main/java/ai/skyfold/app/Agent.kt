@@ -23,6 +23,7 @@ import ai.skyfold.core.allText
 import ai.skyfold.core.at
 import ai.skyfold.core.buttonText
 import ai.skyfold.core.isSwitch
+import ai.skyfold.core.isTextField
 import ai.skyfold.core.isUnreadable
 import ai.skyfold.core.sameTarget
 import kotlinx.coroutines.CancellationException
@@ -818,7 +819,7 @@ class Agent(
                     return Outcome.STOP
                 }
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
-                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen()))) return Outcome.STOP
+                if (!allowed(SafetyPolicy.checkTap(phone.labelAt(x, y), screenText(), phone.onHomeScreen(), phone.nodes().isTextField(x, y)))) return Outcome.STOP
                 if (!allowed(SafetyPolicy.checkWebsite(task, phone.nodes().buttonText(x, y)))) return Outcome.STOP
                 if (phone.changedSince(shot, at)) return Outcome.SCREEN_CHANGED
                 hud.tapping(x, y, shot.nodes.at(x, y)?.let { NodeMatcher.row(it, shot.nodes) })
@@ -860,11 +861,12 @@ class Agent(
     /** Applies a safety verdict. Confirm means: say the question, listen for a spoken yes. */
     private suspend fun allowed(v: Verdict): Boolean = when (v) {
         Verdict.Allow -> true
-        is Verdict.Block -> { _status.value = v.reason; speaker.say(v.reason); false }
+        is Verdict.Block -> { note("refused: ${v.reason}"); _status.value = v.reason; speaker.say(v.reason); false }
         is Verdict.Confirm -> {
             _status.value = v.question
             speaker.sayAndWait(v.question)
             val yes = SafetyPolicy.isYes(speech.listen(YES_MS))
+            note("asked: ${v.question} ${if (yes) "Yes" else "No yes"}")
             if (!yes) { _status.value = "Cancelled"; speaker.say("Okay, cancelled.") }
             yes
         }
