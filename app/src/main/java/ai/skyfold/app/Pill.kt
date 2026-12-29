@@ -70,7 +70,7 @@ class Pill(private val service: AccessibilityService, private val agent: Agent) 
         setTextColor(color)
         maxWidth = (300 * dp).toInt()
         maxLines = 1
-        ellipsize = TextUtils.TruncateAt.START // the newest words matter most
+        ellipsize = TextUtils.TruncateAt.END
     }
 
     init {
@@ -79,6 +79,9 @@ class Pill(private val service: AccessibilityService, private val agent: Agent) 
         scope.launch {
             agent.mode.collectLatest { mode ->
                 if (mode == Mode.OFF && agent.status.value.isEmpty()) { hide(); return@collectLatest }
+                // While someone speaks, the newest words matter most. Results can need more than one line.
+                title.maxLines = if (mode == Mode.LISTENING) 1 else 3
+                title.ellipsize = if (mode == Mode.LISTENING) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
                 hint.text = when (mode) {
                     Mode.LISTENING -> "speak · tap to mute · hold to end"
                     Mode.MUTED -> "tap to talk · hold to end"

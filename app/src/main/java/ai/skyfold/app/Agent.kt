@@ -174,7 +174,7 @@ class Agent(
                     if (++failures >= 3 || !worked && now - quietSince > QUIET_MS - 1000) { failed(reason); break }
                     delay(300)
                 }
-                if (now - quietSince > QUIET_MS - 1000) { _status.value = begun?.let { "I only heard “$it”" }.orEmpty(); break }
+                if (now - quietSince > QUIET_MS - 1000) { _status.value = begun?.let { "Didn't catch the rest of “$it”" }.orEmpty(); break }
                 continue
             }
             failures = 0
