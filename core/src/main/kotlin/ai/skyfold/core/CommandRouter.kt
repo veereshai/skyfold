@@ -115,6 +115,16 @@ object CommandRouter {
         RegexOption.IGNORE_CASE,
     )
 
+    /** Longer than people make their commands, so more likely a conversation or the TV. Dictated text can be long. */
+    fun isOverheard(said: String): Boolean =
+        said.trim().split(Regex("\\s+")).size > 25 && route(said).let { it is Route.Model || it is Route.Ask || it is Route.AskScreen }
+
+    /** What to do in [app] once it's open. Searching in Maps needs no model. */
+    fun routeIn(app: String, rest: String): Route {
+        val next = route(rest)
+        return if (next is Route.Search && Text.normalize(app).let { it == "maps" || it == "google maps" }) Route.MapsSearch(next.query) else next
+    }
+
     fun route(utterance: String): Route {
         val orig = utterance.trim()
         val raw = orig.trimEnd('.', '!', '?')

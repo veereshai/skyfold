@@ -176,6 +176,13 @@ class Agent(
             }
             failures = 0
             worked = false
+            if (CommandRouter.isOverheard(said)) {
+                note("ignored ${said.split(' ').size} words that don't sound like a command")
+                _status.value = "That was too long for me"
+                showing = now
+                if (now - quietSince > QUIET_MS - 1000) break
+                continue
+            }
             note("heard: '$said'")
             _mode.value = Mode.WORKING
             takeTurn { execute(said); speaker.awaitQuiet() }
@@ -338,7 +345,7 @@ class Agent(
         val opened = "Opened ${app.label}, as asked."
         val rest = r.rest ?: return opened
         phone.waitForIdle(maxMs = 3000)
-        val next = CommandRouter.route(rest)
+        val next = CommandRouter.routeIn(app.label, rest)
         note("then: $next")
         return if (next is Route.Model) runModel(next.task, listOf(opened)) else runRoute(next, rest)
     }

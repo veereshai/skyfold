@@ -172,6 +172,20 @@ class CommandRouterTest {
         for (said in others) assertTrue(CommandRouter.route(said) !is Route.MapsSearch, said)
     }
 
+    @Test fun searchesInMapsWithoutTheModel() {
+        assertEquals(Route.MapsSearch("coffee"), CommandRouter.routeIn("Maps", "search for coffee"))
+        assertEquals(Route.Search("cats"), CommandRouter.routeIn("YouTube", "search for cats"))
+        assertEquals(Route.Navigate("Reston", start = true), CommandRouter.routeIn("Maps", "navigate to Reston"))
+    }
+
+    @Test fun ignoresLongTalkButNotDictation() {
+        val talk = "so I was telling her that we should probably leave a bit earlier because the traffic on the bridge has been terrible " +
+            "all week and nobody wants to sit there again"
+        assertTrue(CommandRouter.isOverheard(talk) && CommandRouter.isOverheard("what $talk"))
+        assertTrue(!CommandRouter.isOverheard("type $talk") && !CommandRouter.isOverheard("Post on X saying $talk"))
+        assertTrue(!CommandRouter.isOverheard("open Uber Eats and find the cheapest ramen that can be here before seven tonight"))
+    }
+
     @Test fun sendsQuestionsToTheModel() {
         val r = CommandRouter.route("what's the cheapest ramen on this menu?")
         assertEquals(Route.AskScreen("what's the cheapest ramen on this menu?"), r)
