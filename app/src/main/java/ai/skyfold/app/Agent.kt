@@ -87,7 +87,7 @@ class Agent(
             try {
                 block()
             } finally {
-                if (job === coroutineContext[Job]) _mode.value = Mode.OFF
+                if (job === coroutineContext[Job]) { _mode.value = Mode.OFF; speech.release() }
             }
         }
         job = next
@@ -99,7 +99,9 @@ class Agent(
         if (busy) { stop(); return }
         if (phone.isLocked()) return // nobody should be able to talk a locked phone into anything
         note("started, listening")
-        start { converse() }
+        start {
+            try { converse() } finally { note("stopped listening") }
+        }
     }
 
     private val muted = MutableStateFlow(false)
@@ -150,7 +152,7 @@ class Agent(
             var problem: String? = null
             takeTurn {
                 try {
-                    heard = speech.listen { _status.value = it }
+                    heard = speech.listen(quietSince + QUIET_MS - began) { _status.value = it }
                     problem = speech.problem
                 } catch (e: CancellationException) {
                     throw e
@@ -168,7 +170,7 @@ class Agent(
                     if (++failures >= 3) { failed(reason); break }
                     delay(300)
                 }
-                if (now - quietSince > QUIET_MS) { _status.value = ""; break }
+                if (now - quietSince > QUIET_MS - 1000) { _status.value = ""; break }
                 continue
             }
             failures = 0
@@ -178,7 +180,6 @@ class Agent(
             showing = SystemClock.elapsedRealtime()
             quietSince = showing
         }
-        note("stopped listening")
     }
 
     /** Runs a command typed on SkyFold's own screen, once that screen is out of the way. */
@@ -213,10 +214,10 @@ class Agent(
     /** Cancels whatever is running before its next action. */
     fun stop() {
         job?.cancel()
-        speech.cancel()
         speaker.stop()
         clearDrawings()
         _status.value = ""
+        _mode.value = Mode.OFF
     }
 
     fun close() = scope.cancel()
@@ -825,7 +826,7 @@ class Agent(
         is Verdict.Confirm -> {
             _status.value = v.question
             speaker.sayAndWait(v.question)
-            val yes = SafetyPolicy.isYes(speech.listen())
+            val yes = SafetyPolicy.isYes(speech.listen(YES_MS))
             if (!yes) { _status.value = "Cancelled"; speaker.say("Okay, cancelled.") }
             yes
         }
@@ -862,6 +863,8 @@ class Agent(
         private const val PHOTO_SIZE = 1536
         /** How long it keeps listening when nobody says anything. */
         private const val QUIET_MS = 20_000L
+        /** How long to wait for a spoken yes. */
+        private const val YES_MS = 10_000L
         private const val MUTED_MS = 2 * 60_000L
         /** How long a result stays on the bar before it says "Listening" again. */
         private const val READ_MS = 4_000L

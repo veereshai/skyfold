@@ -3,6 +3,8 @@ package ai.skyfold.app
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -16,9 +18,13 @@ import kotlin.coroutines.resume
 
 /** Speech to text. Swap in Fluid Speech Pro (LiteRT) here later; see docs/SPEECH.md. */
 interface SpeechInput {
-    /** Listens for one command; null if nothing was heard. [onWords] gets the words so far. Call on the main thread. */
-    suspend fun listen(onWords: (String) -> Unit = {}): String?
-    fun cancel()
+    /**
+     * Listens for one command; null if nothing was heard. Gives up after [waitMs] unless someone is speaking by then.
+     * [onWords] gets the words so far. Call on the main thread.
+     */
+    suspend fun listen(waitMs: Long, onWords: (String) -> Unit = {}): String?
+    /** Lets go of the recogniser once the conversation is over. */
+    fun release()
     /** Why the last [listen] couldn't hear anything at all, or null if it was only quiet. */
     val problem: String?
 }
@@ -28,20 +34,28 @@ interface SpeechInput {
  * The original build used Fluid Speech Pro for ~0.1 s per command.
  */
 class AndroidSpeechInput(private val context: Context) : SpeechInput {
+    /** Kept for a whole conversation: making a new one while Android closes the last one fails now and then (error 11). */
     private var recognizer: SpeechRecognizer? = null
+    private val main = Handler(Looper.getMainLooper())
     override var problem: String? = null
         private set
 
-    override suspend fun listen(onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
-        val r = if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+    private fun create(): SpeechRecognizer =
+        if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
             SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         } else {
             SpeechRecognizer.createSpeechRecognizer(context)
         }
-        recognizer = r
+
+    override suspend fun listen(waitMs: Long, onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
+        val r = recognizer ?: create().also { recognizer = it }
+        val giveUp = Runnable {
+            problem = null
+            r.cancel()
+            if (cont.isActive) cont.resume(null)
+        }
         fun finish(text: String?) {
-            r.destroy()
-            if (recognizer === r) recognizer = null
+            main.removeCallbacks(giveUp)
             if (cont.isActive) cont.resume(text)
         }
         r.setRecognitionListener(object : RecognitionListener {
@@ -57,10 +71,11 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
                         "Offline speech for your language isn't on this phone yet."
                     else -> "Speech recognition isn't working right now (error $error)."
                 }
+                if (problem != null && recognizer === r) release() // start afresh next time
                 finish(null)
             }
             override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() = main.removeCallbacks(giveUp)
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
@@ -77,11 +92,13 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
         r.startListening(intent)
-        cont.invokeOnCancellation { r.cancel(); r.destroy() }
+        main.postDelayed(giveUp, waitMs)
+        cont.invokeOnCancellation { main.removeCallbacks(giveUp); r.cancel() }
     }
 
-    override fun cancel() {
-        recognizer?.cancel()
+    override fun release() {
+        recognizer?.destroy()
+        recognizer = null
     }
 }
 

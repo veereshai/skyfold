@@ -74,9 +74,11 @@ class Pill(private val service: AccessibilityService, private val agent: Agent) 
     }
 
     init {
-        scope.launch { agent.status.collect { title.text = it } }
+        // The last words stay until the bar is gone, so it doesn't shrink to an empty one first.
+        scope.launch { agent.status.collect { if (it.isNotEmpty() || agent.mode.value != Mode.OFF) title.text = it } }
         scope.launch {
             agent.mode.collectLatest { mode ->
+                if (mode == Mode.OFF && agent.status.value.isEmpty()) { hide(); return@collectLatest }
                 hint.text = when (mode) {
                     Mode.LISTENING -> "speak · tap to mute · hold to end"
                     Mode.MUTED -> "tap to talk · hold to end"
@@ -92,7 +94,7 @@ class Pill(private val service: AccessibilityService, private val agent: Agent) 
                     },
                 )
                 if (mode == Mode.OFF) {
-                    if (title.text.isNotEmpty()) delay(3000) // time to read how it ended
+                    delay(3000) // time to read how it ended
                     hide()
                 } else show()
             }

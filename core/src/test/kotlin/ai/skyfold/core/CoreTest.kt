@@ -153,6 +153,25 @@ class CommandRouterTest {
         assertEquals(Route.Navigate("Reston", start = true), CommandRouter.route("navigate to Reston"))
     }
 
+    @Test fun looksUpPlacesNearbyInMaps() {
+        val places = mapOf(
+            "Show me restaurants nearby." to "restaurants nearby",
+            "find me a coffee shop near me" to "coffee shop near me",
+            "Where's the nearest gas station?" to "nearest gas station",
+            "where is the closest pharmacy" to "closest pharmacy",
+            "are there any parks around here" to "parks around here",
+            "Indian restaurants near me" to "Indian restaurants near me",
+            "search for ramen close by" to "ramen close by",
+        )
+        for ((said, query) in places) assertEquals(Route.MapsSearch(query), CommandRouter.route(said), said)
+        val others = listOf(
+            "find restaurants near me and call the first one", "show me bluetooth devices nearby", "find the nearest sushi on Yelp",
+            "order pizza near me", "call a taxi near me", "text Sam that I'm nearby", "open Yelp and find ramen near me", "Where is NFC?",
+            "Show me the photos.", "what's the weather near me", "find my friends nearby",
+        )
+        for (said in others) assertTrue(CommandRouter.route(said) !is Route.MapsSearch, said)
+    }
+
     @Test fun sendsQuestionsToTheModel() {
         val r = CommandRouter.route("what's the cheapest ramen on this menu?")
         assertEquals(Route.AskScreen("what's the cheapest ramen on this menu?"), r)

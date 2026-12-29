@@ -54,6 +54,14 @@ object CommandRouter {
         re("(?:search|check|look on|look in)\\s+(?:google\\s+)?maps\\s+for\\s+(.+)"),
         re("(?:search(?:\\s+for)?|find|look for|look up|show me)\\s+(.+?)\\s+(?:in|on|using|with)\\s+(?:google\\s+)?maps"),
     )
+    /** "Show me restaurants nearby", "find the nearest gas station" and "coffee near me" are places to look up in Maps. */
+    private val placeRes = listOf(
+        re("(?:$LOOK_FOR\\s+)(.+\\s+(?:$CLOSE_BY))"),
+        re("(?:$LOOK_FOR\\s+)((?:nearest|closest)\\s+(?!.*\\s(?:on|using|with)\\s).+)"),
+        re("(?!(?:call|text|order|book|reserve|open|launch|send|message|buy|get|play|turn|share|post|tap|type|write|go|navigate|drive|take|what|which|who|how)\\b)((?:\\S+\\s+){1,3}(?:$CLOSE_BY))"),
+    )
+    /** Things that can be nearby without being a place on the map. */
+    private val notPlaces = Regex("\\b(?:devices?|phones?|bluetooth|wi-?fi|networks?|people|friends?|contacts?|photos?|pictures?|share|sharing|speakers?|headphones|printers?|airdrop)\\b", RegexOption.IGNORE_CASE)
     /** "Search YouTube for cats": a name of one or two words, then what to look for there. */
     private val appSearchRe = re("search\\s+(?!for\\b)(\\S+(?:\\s\\S+)?)\\s+for\\s+(.+)")
     private val pickRe = Regex(
@@ -70,6 +78,8 @@ object CommandRouter {
     private val postRe = re("(?:post|tweet)\\s+(?:(?:on|to)\\s+(?:x|twitter)\\s+)?(?:saying|that says)?[\\s:,]*(.+)")
     private val onX = Regex("^(?:please )?(?:tweet\\b|post\\s+(?:on|to)\\s+(?:x|twitter)\\b)", RegexOption.IGNORE_CASE)
 
+    private const val LOOK_FOR = "(?:search(?:\\s+for)?|find(?:\\s+me)?|look\\s+for|look\\s+up|show(?:\\s+me)?|where(?:'s|\\s+is|\\s+are|\\s+can\\s+i\\s+find)|(?:is|are)\\s+there)(?:\\s+(?:the|a|an|any|some))?"
+    private const val CLOSE_BY = "near\\s+me|nearby|near\\s+here|close\\s+by|close\\s+to\\s+me|around\\s+here|around\\s+me"
     private const val ASK = "(?:what|which|whats|how|tell me|show me|find|check|say|get|look up)\\b.*"
     private val facts = listOf(
         FactKind.ANDROID_VERSION to Regex("^$ASK\\b(?:android|one ui) version\\b(?: is this| do i have| am i on| is on this phone| of this phone| on this phone)?$|^(?:what|which) version of (?:android|one ui)(?: is this| do i have| am i on)?$"),
@@ -132,6 +142,8 @@ object CommandRouter {
         facts.firstOrNull { it.second.matches(plain) }?.let { return Route.Fact(it.first) }
         pickRe.matchEntire(c)?.let { return Route.PickItem(ordinals.getValue(it.groupValues[1])) }
         for (r in mapsSearchRes) r.matchEntire(raw)?.let { return Route.MapsSearch(it.groupValues[1].trim()) }
+        placeRes.firstNotNullOfOrNull { it.matchEntire(raw) }?.groupValues?.get(1)
+            ?.takeIf { !secondRequest.containsMatchIn(it) && !notPlaces.containsMatchIn(it) }?.let { return Route.MapsSearch(it.trim()) }
         appSearchRe.matchEntire(raw)?.let { return Route.OpenApp(Text.normalize(it.groupValues[1]), "search for ${it.groupValues[2]}") }
         if (onX.containsMatchIn(orig)) postRe.matchEntire(orig)?.let { return Route.PostOnX(it.groupValues[1].trim()) }
         locateRe.matchEntire(raw)?.let { return Route.Locate(it.groupValues[1].trim(), open = false) }
