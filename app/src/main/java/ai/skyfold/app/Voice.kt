@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -79,26 +80,54 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     override suspend fun listen(waitMs: Long, onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
         val r = recognizer ?: create().also { recognizer = it }
         val feed = feed().also { listening = it }
-        lateinit var giveUp: Runnable
-        fun finish(text: String?) {
-            main.removeCallbacks(giveUp)
+        val quietUntil = SystemClock.uptimeMillis() + waitMs
+        var patience = quietUntil
+        var ending = false
+        var words: String? = null
+        var done = false
+        fun clean() {
+            done = true
+            main.removeCallbacksAndMessages(r)
             feed?.stop()
+        }
+        fun later(at: Long, block: () -> Unit) = main.postAtTime({ if (!done) block() }, r, at)
+        fun finish(text: String?) {
+            if (done) return
+            clean()
             if (text == null && problem == null && recordings == null && feed?.silent == true) {
                 problem = "No sound is coming from the microphone. Another app may be using it, or it's turned off."
             }
             if (cont.isActive) cont.resume(text)
         }
-        giveUp = Runnable {
+        fun giveUp(text: String?) {
             problem = null
             r.cancel()
-            finish(null)
+            finish(text)
+        }
+        /** Someone finished speaking. When SkyFold passes on the sound, the recogniser would wait for more until it stops. */
+        fun ended() {
+            if (feed == null || done || ending) return
+            ending = true
+            feed.stop()
+            r.stopListening()
+            later(SystemClock.uptimeMillis() + RESULT_MS) { giveUp(words) } // it usually sends the result before this
+        }
+        fun checkQuiet(): Unit = when {
+            words != null -> Unit
+            SystemClock.uptimeMillis() >= patience -> giveUp(null)
+            else -> { later(patience) { checkQuiet() }; Unit }
         }
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(results: Bundle) {
+            override fun onResults(results: Bundle) = result(results)
+            override fun onSegmentResults(segmentResults: Bundle) = result(segmentResults)
+            override fun onEndOfSegmentedSession() = finish(words)
+            private fun result(results: Bundle) {
                 problem = null
-                finish(results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                finish(results.words() ?: words)
             }
             override fun onError(error: Int) {
+                if (done) return
+                if (ending && words != null) { giveUp(words); return }
                 problem = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "SkyFold isn't allowed to use the microphone."
@@ -113,16 +142,24 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
                 finish(null)
             }
             override fun onReadyForSpeech(params: Bundle?) { feed?.received() }
-            override fun onBeginningOfSpeech() = main.removeCallbacks(giveUp)
+            override fun onBeginningOfSpeech() {
+                patience = maxOf(quietUntil, SystemClock.uptimeMillis() + WORDS_MS) // it may only be a noise
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() = ended()
             override fun onPartialResults(partialResults: Bundle?) {
-                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    ?.takeIf { it.isNotBlank() && cont.isActive }?.let(onWords)
+                if (done) return
+                val now = partialResults?.words() ?: return
+                // Talk that goes on and on isn't a command.
+                if (words == null) later(SystemClock.uptimeMillis() + COMMAND_MS) { giveUp(null) }
+                words = now
+                onWords(now)
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
+        later(quietUntil) { checkQuiet() }
+        later(quietUntil + COMMAND_MS) { giveUp(null) } // whatever happens, the microphone goes off
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
@@ -139,11 +176,22 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
         try {
             r.startListening(intent)
         } catch (e: Exception) {
-            feed?.stop() // never leave the microphone on
+            clean() // never leave the microphone on
             throw e
         }
-        main.postDelayed(giveUp, waitMs)
-        cont.invokeOnCancellation { main.removeCallbacks(giveUp); feed?.stop(); r.cancel() }
+        cont.invokeOnCancellation { clean(); r.cancel() }
+    }
+
+    private fun Bundle.words(): String? =
+        getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
+
+    private companion object {
+        /** How long after a sound the first words may take. */
+        const val WORDS_MS = 4_000L
+        /** The longest a command may take to say. */
+        const val COMMAND_MS = 30_000L
+        /** How long to wait for the final words once someone stops speaking. */
+        const val RESULT_MS = 700L
     }
 
     override fun release() {

@@ -199,7 +199,9 @@ class Agent(
             when (command.trim().lowercase()) {
                 "debug screen" -> logScreen()
                 "debug hear" -> hearRecordings()
-                else -> execute(command)
+                else ->
+                    if (command.trim().startsWith("debug ", ignoreCase = true)) _status.value = "There's no such debug command"
+                    else execute(command)
             }
         }
     }
