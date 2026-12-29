@@ -49,7 +49,7 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     override var problem: String? = null
         private set
     private var recordings: ArrayDeque<File>? = null
-    private var listening: SoundFeed? = null
+    private var listening: Sound? = null
 
     override fun hearRecordings(): Int {
         val files = context.getExternalFilesDir(null)?.listFiles { f -> f.name.startsWith("hear") && f.extension == "wav" }.orEmpty()
@@ -58,12 +58,12 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     }
 
     /** What to listen to, or null to let the recogniser use the microphone itself. */
-    private fun feed(): SoundFeed? {
+    private fun sound(): Sound? {
         val files = recordings
-        if (files != null) return SoundFeed(FileSound(files.removeFirstOrNull()))
+        if (files != null) return FileSound(files.removeFirstOrNull())
         if (Build.VERSION.SDK_INT < 33) return null
         return try {
-            SoundFeed(MicSound())
+            MicSound()
         } catch (e: Exception) {
             Log.w("SkyFold", "can't record: ${e.message}")
             null
@@ -77,10 +77,25 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
             SpeechRecognizer.createSpeechRecognizer(context)
         }
 
-    override suspend fun listen(waitMs: Long, onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
-        val r = recognizer ?: create().also { recognizer = it }
-        val feed = feed().also { listening = it }
+    override suspend fun listen(waitMs: Long, onWords: (String) -> Unit): String? {
         val quietUntil = SystemClock.uptimeMillis() + waitMs
+        val sound = sound().also { listening = it } ?: return listenOnce(null, quietUntil, onWords)
+        try {
+            // A noise ends the recogniser's turn. The sound stays open, so words that come right after it aren't lost.
+            while (true) {
+                val words = listenOnce(sound, quietUntil, onWords)
+                if (words != null || problem != null || SystemClock.uptimeMillis() > quietUntil - 500) return words
+                delay(20)
+            }
+        } finally {
+            sound.close()
+        }
+    }
+
+    /** One turn of the recogniser: a command, a noise, or silence until [quietUntil]. */
+    private suspend fun listenOnce(sound: Sound?, quietUntil: Long, onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
+        val r = recognizer ?: create().also { recognizer = it }
+        val feed = sound?.let { SoundFeed(it) }
         var patience = quietUntil
         var ending = false
         var words: String? = null
@@ -127,7 +142,7 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
             }
             override fun onError(error: Int) {
                 if (done) return
-                if (ending && words != null) { giveUp(words); return }
+                if (ending) { giveUp(words); return } // it reports closing the sound as an error, also after a noise
                 problem = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "SkyFold isn't allowed to use the microphone."
@@ -197,7 +212,7 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     override fun release() {
         recognizer?.destroy()
         recognizer = null
-        listening?.stop()
+        listening?.close()
         listening = null
         recordings = null
     }

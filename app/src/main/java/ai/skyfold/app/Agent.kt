@@ -138,6 +138,8 @@ class Agent(
         var failures = 0
         var worked = false // whether it could listen at all since the last command
         var showing = 0L // when the last result came up, to leave it readable
+        var begun: String? = null // a sentence that stopped in the middle
+        var ignored = 0
         while (true) {
             if (muted.value) {
                 _status.value = "Muted"
@@ -145,6 +147,7 @@ class Agent(
                 withTimeoutOrNull(MUTED_MS) { muted.first { !it } } ?: break
                 quietSince = SystemClock.elapsedRealtime()
                 showing = 0
+                begun = null
             }
             val began = SystemClock.elapsedRealtime()
             if (began - showing > READ_MS) _status.value = "Listening"
@@ -153,7 +156,7 @@ class Agent(
             var problem: String? = null
             takeTurn {
                 try {
-                    heard = speech.listen(quietSince + QUIET_MS - began) { _status.value = it }
+                    heard = speech.listen(quietSince + QUIET_MS - began) { _status.value = listOfNotNull(begun, it).joinToString(" ") }
                     problem = speech.problem
                 } catch (e: CancellationException) {
                     throw e
@@ -164,14 +167,14 @@ class Agent(
             if (muted.value) continue
             val now = SystemClock.elapsedRealtime()
             val said = heard?.trim().orEmpty()
-            if (said.length < 2) {
+            if (said.length < 2 || CommandRouter.isFiller(said)) {
                 val reason = problem
                 if (reason == null) { failures = 0; worked = true } else {
                     note("not listening: $reason")
                     if (++failures >= 3 || !worked && now - quietSince > QUIET_MS - 1000) { failed(reason); break }
                     delay(300)
                 }
-                if (now - quietSince > QUIET_MS - 1000) { _status.value = ""; break }
+                if (now - quietSince > QUIET_MS - 1000) { _status.value = begun?.let { "I only heard “$it”" }.orEmpty(); break }
                 continue
             }
             failures = 0
@@ -179,13 +182,25 @@ class Agent(
             if (CommandRouter.isOverheard(said)) {
                 note("ignored ${said.split(' ').size} words that don't sound like a command")
                 _status.value = "That was too long for me"
+                if (++ignored >= 2) break // probably the TV
                 showing = now
-                if (now - quietSince > QUIET_MS - 1000) break
+                quietSince = now
+                begun = null
                 continue
             }
-            note("heard: '$said'")
+            ignored = 0
+            val whole = begun?.let { CommandRouter.continued(it, said) } ?: said
+            note("heard: '$whole'")
+            if (CommandRouter.isUnfinished(whole)) {
+                begun = whole
+                _status.value = "$whole … go on"
+                showing = now + QUIET_MS // until the rest comes
+                quietSince = now
+                continue
+            }
+            begun = null
             _mode.value = Mode.WORKING
-            takeTurn { execute(said); speaker.awaitQuiet() }
+            takeTurn { execute(whole); speaker.awaitQuiet() }
             showing = SystemClock.elapsedRealtime()
             quietSince = showing
         }

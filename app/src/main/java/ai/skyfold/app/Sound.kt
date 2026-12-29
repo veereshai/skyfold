@@ -15,7 +15,7 @@ import java.io.Closeable
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Something to listen to: 16-bit mono sound at [RATE]. */
+/** Something to listen to, in one go or in several: 16-bit mono sound at [RATE]. */
 interface Sound : Closeable {
     /** Fills [piece], waiting until that much sound has come in. False if there's no more. */
     fun read(piece: ByteArray): Boolean
@@ -46,9 +46,12 @@ class MicSound : Sound {
         }
     }
 
-    override fun read(piece: ByteArray): Boolean {
+    private var open = true
+
+    @Synchronized override fun read(piece: ByteArray): Boolean {
         var at = 0
         while (at < piece.size) {
+            if (!open) return false
             val n = record.read(piece, at, piece.size - at)
             if (n <= 0) return false
             at += n
@@ -56,7 +59,9 @@ class MicSound : Sound {
         return true
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
+        if (!open) return
+        open = false
         runCatching { record.stop() }
         record.release()
     }
@@ -85,7 +90,7 @@ class FileSound(wav: File?) : Sound {
     }
 }
 
-/** Passes [sound] to the speech recogniser through a pipe, until [stop]. */
+/** Passes [sound] to the speech recogniser through a pipe, until [stop]. It leaves [sound] open for the next one. */
 class SoundFeed(private val sound: Sound) {
     private val pipe = ParcelFileDescriptor.createPipe()
     /** The end the recogniser reads from. */
@@ -108,8 +113,6 @@ class SoundFeed(private val sound: Sound) {
                 }
             } catch (e: Exception) {
                 if (on) Log.w("SkyFold", "passing on sound failed", e) // it also fails when the recogniser stops first
-            } finally {
-                sound.close()
             }
         }
     }

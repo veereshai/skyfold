@@ -186,6 +186,36 @@ class CommandRouterTest {
         assertTrue(!CommandRouter.isOverheard("open Uber Eats and find the cheapest ramen that can be here before seven tonight"))
     }
 
+    @Test fun understandsPoliteRequests() {
+        val expected = mapOf(
+            "Can you open Maps?" to Route.OpenApp("maps", null),
+            "Could you please show me the photos" to Route.Show("photos"),
+            "Hey, can you show me restaurants nearby please?" to Route.MapsSearch("restaurants nearby"),
+            "I want you to go back" to Route.Back,
+            "Would you navigate to Reston for me?" to Route.Navigate("Reston", start = true),
+            "can you stop" to Route.Stop,
+            "Can you recommend a dish?" to Route.AskScreen("recommend a dish?"),
+            "Type can you call me please." to Route.Type("can you call me please."),
+            "Can you go to sleep mode and text Sam" to Route.OpenApp("sleep mode", "text Sam"),
+            "Can you call my brother?" to Route.Model("Can you call my brother"),
+            "Can your phone do this" to Route.Model("Can your phone do this"),
+        )
+        for ((said, route) in expected) assertEquals(route, CommandRouter.route(said), said)
+    }
+
+    @Test fun noticesUnfinishedSentences() {
+        for (said in listOf("Can you post", "Post.", "open", "navigate to", "Show me the", "search for", "Where is", "open maps and", "Take me to my", "post on X saying")) {
+            assertTrue(CommandRouter.isUnfinished(said), said)
+        }
+        for (said in listOf(
+            "Next", "back", "stop", "open Maps", "turn it on", "where is NFC", "what is this for", "Which dish do you recommend?", "send", "play", "scroll down",
+            "what's on plan A", "show me the menu", "Post hello on Facebook", "show me what this is for", "find a place to eat at",
+        )) assertTrue(!CommandRouter.isUnfinished(said), said)
+        assertEquals("Can you post hello from my fold", CommandRouter.continued("Can you post", "hello from my fold"))
+        assertEquals("open Maps", CommandRouter.continued("Can you post", "open Maps"))
+        assertTrue(CommandRouter.isFiller("Okay.") && CommandRouter.isFiller("Can you") && !CommandRouter.isFiller("next"))
+    }
+
     @Test fun sendsQuestionsToTheModel() {
         val r = CommandRouter.route("what's the cheapest ramen on this menu?")
         assertEquals(Route.AskScreen("what's the cheapest ramen on this menu?"), r)

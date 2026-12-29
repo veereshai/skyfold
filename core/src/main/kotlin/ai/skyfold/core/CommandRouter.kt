@@ -125,8 +125,51 @@ object CommandRouter {
         return if (next is Route.Search && Text.normalize(app).let { it == "maps" || it == "google maps" }) Route.MapsSearch(next.query) else next
     }
 
+    /** "Can you …" and "hey, could you please …" add nothing. */
+    private val politeStart = Regex(
+        "^(?:(?:hey|hi|ok|okay|um|uh|please)\\b[, ]+)*(?:(?:(?:can|could|would|will) you(?: please)?|i(?:'d| would) like you to|i (?:want|need) you to)\\s+)?(?:please\\s+)?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val politeEnd = Regex("[, ]+(?:for me|please|for me,? please)\\s*[.!?]*$", RegexOption.IGNORE_CASE)
+
+    private val fillers = setOf(
+        "ok", "okay", "hey", "hi", "hello", "um", "uh", "hmm", "mm", "oh", "ah", "yeah", "yes", "no", "thanks", "thank you", "please", "so", "right", "well", "you", "the", "can you", "could you",
+    )
+    /** A word or two that people say without wanting anything. */
+    fun isFiller(said: String): Boolean = Text.normalize(said) in fillers
+
+    private val needMore = setOf(
+        "open", "launch", "show", "show me", "find", "find me", "search", "search google maps", "look for", "look up", "navigate", "take me", "go",
+        "call", "text", "message", "send a message", "email", "post", "tweet", "comment", "reply", "write", "type", "enter", "tap", "tap on", "click", "click on",
+        "press", "select", "choose", "circle", "tell me", "set", "turn", "remind me", "order", "buy", "book", "add", "create", "make",
+        "where is", "where s", "where are", "what is", "what s", "who is", "how", "what", "which", "where", "when", "why",
+    )
+    private val hangingRe = Regex(".*\\b(?:the|an|my|and|then|or|saying)$")
+    private val hangingCommandRe = Regex("^(?!what|who|where|when|why|which|how|is |are |do |does )(?:.*\\b(?:to|a)|search\\b.*\\bfor)$")
+
+    /** Whether [said] stops in the middle, like "can you post" or "navigate to the". */
+    fun isUnfinished(said: String): Boolean {
+        val c = Text.normalize(said.trim().replace(politeStart, ""))
+        return c in needMore || hangingRe.matches(c) || hangingCommandRe.matches(c)
+    }
+
+    /** [said] as the rest of the sentence that started with [begun], unless it's a command of its own. */
+    fun continued(begun: String, said: String): String {
+        val own = route(said)
+        return if (own is Route.Model || own is Route.Ask || own is Route.AskScreen) "${begun.trimEnd('.', '!', '?', ' ')} $said" else said
+    }
+
     fun route(utterance: String): Route {
-        val orig = utterance.trim()
+        val whole = utterance.trim()
+        val said = whole.replace(politeStart, "")
+        val first = routePlain(said)
+        if (first is Route.Type || first is Route.PostOnX) return first // these are someone's own words
+        val short = said.replace(politeEnd, "")
+        val route = if (short != said && ' ' in short) routePlain(short) else first
+        return if (route is Route.Model) Route.Model(whole.trimEnd('.', '!', '?')) else route
+    }
+
+    private fun routePlain(orig: String): Route {
         val raw = orig.trimEnd('.', '!', '?')
         val c = Text.normalize(raw)
         if (c.isEmpty()) return Route.Model(raw)
