@@ -108,7 +108,7 @@ git clone https://github.com/veereshai/skyfold C:\src\skyfold
 cd ~ && git clone https://github.com/veereshai/skyfold && cd skyfold
 ```
 
-**Check:** `adb devices` lists your phone with the word `device` after it. If it says `unauthorized`, unlock the phone and allow
+**Check** (on Windows, in the Ubuntu window): `adb devices` lists your phone with the word `device` after it. If it says `unauthorized`, unlock the phone and allow
 USB debugging. If the list is empty, see [Troubleshooting](#troubleshooting).
 
 ## 4. Build the model server and copy the model to the phone
@@ -157,11 +157,12 @@ loading the project, choose your phone at the top, and press the green *Run* but
 cd C:\src\skyfold
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"    # Android Studio's own Java
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug        # the first time, this downloads Gradle and some libraries
 & "$env:ANDROID_HOME\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-If more than one Android device is plugged in, add `-s` and the number that `adb devices` shows, before `install`.
+If you installed Android Studio in another folder, use the `jbr` folder inside it for `JAVA_HOME`. If more than one Android device is
+plugged in, name the phone by the number that `adb devices` shows: `adb.exe" -s <number> install -r …`.
 
 **From the command line, on Linux or a Mac** (Java 17 or 21, and `ANDROID_HOME` set to your Android SDK):
 
@@ -193,8 +194,9 @@ Open **SkyFold** on the phone. Until it's set up, it opens its setup screen. Do 
 **Start it** with any of these:
 
 - **App icon:** tap SkyFold. Tapping it again ends it.
-- **Side button:** Settings > Advanced features > Side button, tap the words *Double press*, then the gear next to *Apps*, and
-  choose SkyFold. This replaces what double press does now, usually the camera.
+- **Side button:** Settings > Advanced features > Side button. Tap the words *Double press*, not the switch beside them, then the
+  gear next to *Apps*, and choose SkyFold. If *Apps* isn't selected when you go back, select it. This replaces what double press does
+  now, usually the camera.
 - **Quick panel:** on the setup screen, tap *Add SkyFold to the quick panel*.
 - **Digital assistant:** Settings > Advanced features > Side button > *Long press*, the gear next to *Digital assistant*, then
   the gear next to *Other apps*. This replaces Google or Gemini as your assistant.
@@ -219,10 +221,10 @@ but anything that needs the model says it can't reach it.
 |---|---|
 | `The Fold isn't connected` or an empty `adb devices` | Unlock the phone and look for the USB debugging question. Try another cable or port. Check that Auto Blocker is off |
 | *USB debugging* is greyed out | Turn off Auto Blocker (step 2) |
-| `docker` not found in Ubuntu, or `Docker isn't running` | Start Docker Desktop and turn on WSL integration for Ubuntu (step 1) |
+| `Docker isn't running`, or `docker` isn't found | Start Docker. On Windows, also check that Docker Desktop's WSL integration is on for Ubuntu (step 1) |
 | In WSL, `adb push` says there's no such file | Run `scripts/install_wsl_adb.sh`. Windows' adb can't read Ubuntu's folders without it |
 | The build stops with `Killed` | The computer ran out of memory. Close other programs. On Windows, you can also give WSL more memory in [`.wslconfig`](https://learn.microsoft.com/windows/wsl/wsl-config) |
-| Gradle complains about the Java version | Set `JAVA_HOME` as in step 6. It needs Java 17 or 21 |
+| Gradle complains about the Java version | Set `JAVA_HOME` to Android Studio's `jbr` folder, as in step 6. It needs Java 17 or 21 |
 | Gradle can't find SDK platform 36, or mentions licences | In Android Studio, open Tools > SDK Manager and install *Android 16 (API level 36)* |
 | `Server didn't come up` | The lines after it say why. `FOREGROUND=1 scripts/start_server.sh` shows everything as it happens |
 | *I can't reach the model* | The server isn't running, usually because the phone restarted. Run `scripts/start_server.sh` |

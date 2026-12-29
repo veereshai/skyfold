@@ -14,7 +14,8 @@ It rebuilds the setup Paolo Rosson showed on X ([demo](https://x.com/redp314/sta
 You need a Galaxy Z Fold 8, a computer (Windows with WSL is tested, Linux and Mac should work), a USB cable, about 25 GB of space
 on the computer, and an afternoon that's mostly waiting. You don't need root, an account or an API key.
 
-**[Follow the setup guide](docs/SETUP.md).** In short, once your computer and phone are ready:
+**[Follow the setup guide](docs/SETUP.md).** On Windows, some steps run in WSL and some in Windows, so use the guide. On Linux or a Mac, once
+your computer and phone are ready, it comes down to this:
 
 ```bash
 git clone https://github.com/veereshai/skyfold && cd skyfold

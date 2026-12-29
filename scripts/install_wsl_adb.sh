@@ -25,16 +25,24 @@ trap 'rm -f "$new"' EXIT
   echo "# Made by SkyFold's scripts/install_wsl_adb.sh"
   printf 'WIN_ADB=%q\n' "$ADB_EXE"
   cat <<'WRAPPER'
+args=()
+while :; do # options that can come before the command
+  case "${1:-}" in
+    -s | -t) args+=("$1" "${2:-}"); shift; [ $# -eq 0 ] || shift ;;
+    -d | -e) args+=("$1"); shift ;;
+    *) break ;;
+  esac
+done
 if [ "${1:-}" = push ]; then
+  args+=(push)
   shift
-  args=()
   while [ $# -gt 1 ]; do
     if [ -e "$1" ]; then args+=("$(wslpath -w "$1")"); else args+=("$1"); fi
     shift
   done
-  exec "$WIN_ADB" push "${args[@]}" "$@" # the last one is the place on the phone
+  # the last one is the place on the phone
 fi
-exec "$WIN_ADB" "$@"
+exec "$WIN_ADB" "${args[@]}" "$@"
 WRAPPER
 } > "$new"
 chmod 755 "$new"

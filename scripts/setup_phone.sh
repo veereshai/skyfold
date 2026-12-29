@@ -17,7 +17,7 @@ LLAMA_COMMIT="${LLAMA_COMMIT:-fd36a77cf9f29abaabf0ab43dbd0667110077e15}"
 missing=""
 for tool in docker git cmake curl adb c++; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
 [ -z "$missing" ] || { echo "Please install these first:$missing (see docs/SETUP.md, step 1)"; exit 1; }
-docker info >/dev/null 2>&1 || { echo "Docker isn't running, or you may not use it. Start Docker and try again."; exit 1; }
+docker info >/dev/null 2>&1 || { echo "Docker isn't running, or you may not use it. Start it and try again. On Windows, also turn on Docker Desktop > Settings > Resources > WSL integration for your Ubuntu."; exit 1; }
 . "$ROOT/scripts/device.sh"
 
 echo "== 1/4 Getting llama.cpp"
