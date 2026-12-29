@@ -84,7 +84,7 @@ class SetupActivity : Activity() {
             settings.serverUrl = url.text.toString().trim()
             scope.launch {
                 val ok = LlamaClient { settings.serverUrl }.health()
-                state.text = if (ok) "Model server is up." else "Can't reach the model server at ${settings.serverUrl}. See README step 3."
+                state.text = if (ok) "Model server is up." else "Can't reach the model server at ${settings.serverUrl}. See docs/SETUP.md, step 5."
             }
         })
 

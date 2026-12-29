@@ -9,7 +9,7 @@ sealed interface Route {
     data object Back : Route
     data object Home : Route
     data class Scroll(val direction: ScrollDirection) : Route
-    /** Launch an app; [rest] is what to do once it's open ("open Maps and navigate to Reston"). */
+    /** Launch an app; [rest] is what to do once it's open ("open Maps and navigate to Denver"). */
     data class OpenApp(val appName: String, val rest: String?) : Route
     /** Hand a destination to Google Maps. [start] begins turn-by-turn; otherwise show the route. */
     data class Navigate(val destination: String, val start: Boolean) : Route

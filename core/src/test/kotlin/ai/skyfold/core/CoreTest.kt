@@ -99,17 +99,17 @@ class CommandRouterTest {
             Route.OpenApp("uber eats", "find the cheapest ramen"),
             CommandRouter.route("open Uber Eats and find the cheapest ramen"),
         )
-        assertEquals(Route.OpenApp("maps", "navigate to Reston"), CommandRouter.route("Open Maps and then navigate to Reston."))
-        assertEquals(Route.OpenApp("maps", "navigate to Reston"), CommandRouter.route("open maps, then navigate to Reston"))
+        assertEquals(Route.OpenApp("maps", "navigate to Denver"), CommandRouter.route("Open Maps and then navigate to Denver."))
+        assertEquals(Route.OpenApp("maps", "navigate to Denver"), CommandRouter.route("open maps, then navigate to Denver"))
     }
 
     @Test fun routesNavigationToMaps() {
-        assertEquals(Route.Navigate("Reston", true), CommandRouter.route("navigate to Reston"))
-        assertEquals(Route.Navigate("12 Main St, Reston", true), CommandRouter.route("Take me to 12 Main St, Reston."))
-        assertEquals(Route.Navigate("Dulles Airport", false), CommandRouter.route("give me directions to Dulles Airport in Google Maps"))
+        assertEquals(Route.Navigate("Denver", true), CommandRouter.route("navigate to Denver"))
+        assertEquals(Route.Navigate("12 Main St, Denver", true), CommandRouter.route("Take me to 12 Main St, Denver."))
+        assertEquals(Route.Navigate("City Airport", false), CommandRouter.route("give me directions to City Airport in Google Maps"))
         assertEquals(Route.Navigate("Bed Bath and Beyond", true), CommandRouter.route("navigate to Bed Bath and Beyond"))
         assertEquals(Route.Back, CommandRouter.route("navigate back"))
-        assertIs<Route.Model>(CommandRouter.route("navigate to Reston and find a coffee shop"))
+        assertIs<Route.Model>(CommandRouter.route("navigate to Denver and find a coffee shop"))
     }
 
     @Test fun routesEverythingInTheOriginalVideo() {
@@ -150,7 +150,7 @@ class CommandRouterTest {
         assertIs<Route.Model>(CommandRouter.route("what is the battery life of a Galaxy S26"))
         assertIs<Route.Model>(CommandRouter.route("post the photo to my story"))
         assertEquals(Route.OpenApp("settings", null), CommandRouter.route("open settings"))
-        assertEquals(Route.Navigate("Reston", start = true), CommandRouter.route("navigate to Reston"))
+        assertEquals(Route.Navigate("Denver", start = true), CommandRouter.route("navigate to Denver"))
     }
 
     @Test fun looksUpPlacesNearbyInMaps() {
@@ -175,7 +175,7 @@ class CommandRouterTest {
     @Test fun searchesInMapsWithoutTheModel() {
         assertEquals(Route.MapsSearch("coffee"), CommandRouter.routeIn("Maps", "search for coffee"))
         assertEquals(Route.Search("cats"), CommandRouter.routeIn("YouTube", "search for cats"))
-        assertEquals(Route.Navigate("Reston", start = true), CommandRouter.routeIn("Maps", "navigate to Reston"))
+        assertEquals(Route.Navigate("Denver", start = true), CommandRouter.routeIn("Maps", "navigate to Denver"))
     }
 
     @Test fun ignoresLongTalkButNotDictation() {
@@ -192,7 +192,7 @@ class CommandRouterTest {
             "Could you please show me the photos" to Route.Show("photos"),
             "Hey, can you show me restaurants nearby please?" to Route.MapsSearch("restaurants nearby"),
             "I want you to go back" to Route.Back,
-            "Would you navigate to Reston for me?" to Route.Navigate("Reston", start = true),
+            "Would you navigate to Denver for me?" to Route.Navigate("Denver", start = true),
             "can you stop" to Route.Stop,
             "You search for audio file" to Route.Search("audio file"), // the first word is easily missed
             "Can you recommend a dish?" to Route.AskScreen("recommend a dish?"),
@@ -378,7 +378,7 @@ class MatcherTest {
         assertEquals("Connections", SettingsMap.find("NFC")?.section)
         assertEquals("Display", SettingsMap.find("screen timeout")?.section)
         assertEquals(false, SettingsMap.find("airplane mode")?.page) // a switch: point at it, never tap it
-        assertNull(SettingsMap.find("Reston"))
+        assertNull(SettingsMap.find("Denver"))
     }
 
     @Test fun searchNeverPicksAChatBox() {

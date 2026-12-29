@@ -54,7 +54,7 @@ def test_screen():
     box("Search here", (40, 60, 1040, 190), "white", "#666666")
     for i, name in enumerate(("Coffee", "Gas", "Parking")):
         box(name, (40 + i * 340, 240, 360 + i * 340, 350), "#dbe7ff")
-    for i, name in enumerate(("Reston Town Center", "Lake Anne Plaza", "Dulles Airport")):
+    for i, name in enumerate(("Riverside Mall", "Oak Street Plaza", "City Airport")):
         box(name, (40, 430 + i * 260, 1040, 650 + i * 260), "white")
     box("Directions", (560, 1260, 1040, 1390), "#1a73e8", "white")
     for i, name in enumerate(("Explore", "Saved", "Settings")):
@@ -64,7 +64,7 @@ def test_screen():
 
 IMG, BOXES = test_screen()
 JPEG, _ = m.fit(IMG)
-TARGETS = ("Directions", "Lake Anne Plaza", "Settings", "Gas", "Search here")
+TARGETS = ("Directions", "Oak Street Plaza", "Settings", "Gas", "Search here")
 
 
 def hit(act, name):
