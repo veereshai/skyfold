@@ -2,6 +2,8 @@ package ai.skyfold.app
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,9 +12,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -27,11 +31,15 @@ interface SpeechInput {
     fun release()
     /** Why the last [listen] couldn't hear anything at all, or null if it was only quiet. */
     val problem: String?
+    /** Until [release], hears the test recordings on the phone, one per [listen], and not the microphone. Returns how many there are. */
+    fun hearRecordings(): Int
 }
 
 /**
  * Uses Android's on-device recogniser (Samsung/Google, no network) as the first version.
  * The original build used Fluid Speech Pro for ~0.1 s per command.
+ *
+ * SkyFold records the sound itself: when the recogniser opens the microphone, it beeps every time it stops listening.
  */
 class AndroidSpeechInput(private val context: Context) : SpeechInput {
     /** Kept for a whole conversation: making a new one while Android closes the last one fails now and then (error 11). */
@@ -39,6 +47,27 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     private val main = Handler(Looper.getMainLooper())
     override var problem: String? = null
         private set
+    private var recordings: ArrayDeque<File>? = null
+    private var listening: SoundFeed? = null
+
+    override fun hearRecordings(): Int {
+        val files = context.getExternalFilesDir(null)?.listFiles { f -> f.name.startsWith("hear") && f.extension == "wav" }.orEmpty()
+        recordings = ArrayDeque(files.sortedBy { it.name })
+        return files.size
+    }
+
+    /** What to listen to, or null to let the recogniser use the microphone itself. */
+    private fun feed(): SoundFeed? {
+        val files = recordings
+        if (files != null) return SoundFeed(FileSound(files.removeFirstOrNull()))
+        if (Build.VERSION.SDK_INT < 33) return null
+        return try {
+            SoundFeed(MicSound())
+        } catch (e: Exception) {
+            Log.w("SkyFold", "can't record: ${e.message}")
+            null
+        }
+    }
 
     private fun create(): SpeechRecognizer =
         if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
@@ -49,14 +78,20 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
 
     override suspend fun listen(waitMs: Long, onWords: (String) -> Unit): String? = suspendCancellableCoroutine { cont ->
         val r = recognizer ?: create().also { recognizer = it }
-        val giveUp = Runnable {
-            problem = null
-            r.cancel()
-            if (cont.isActive) cont.resume(null)
-        }
+        val feed = feed().also { listening = it }
+        lateinit var giveUp: Runnable
         fun finish(text: String?) {
             main.removeCallbacks(giveUp)
+            feed?.stop()
+            if (text == null && problem == null && recordings == null && feed?.silent == true) {
+                problem = "No sound is coming from the microphone. Another app may be using it, or it's turned off."
+            }
             if (cont.isActive) cont.resume(text)
+        }
+        giveUp = Runnable {
+            problem = null
+            r.cancel()
+            finish(null)
         }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle) {
@@ -71,10 +106,13 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
                         "Offline speech for your language isn't on this phone yet."
                     else -> "Speech recognition isn't working right now (error $error)."
                 }
-                if (problem != null && recognizer === r) release() // start afresh next time
+                if (problem != null && recognizer === r) { // start afresh next time
+                    r.destroy()
+                    recognizer = null
+                }
                 finish(null)
             }
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) { feed?.received() }
             override fun onBeginningOfSpeech() = main.removeCallbacks(giveUp)
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -90,15 +128,30 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            if (feed != null) {
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, feed.output)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Sound.RATE)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            }
         }
-        r.startListening(intent)
+        feed?.start()
+        try {
+            r.startListening(intent)
+        } catch (e: Exception) {
+            feed?.stop() // never leave the microphone on
+            throw e
+        }
         main.postDelayed(giveUp, waitMs)
-        cont.invokeOnCancellation { main.removeCallbacks(giveUp); r.cancel() }
+        cont.invokeOnCancellation { main.removeCallbacks(giveUp); feed?.stop(); r.cancel() }
     }
 
     override fun release() {
         recognizer?.destroy()
         recognizer = null
+        listening?.stop()
+        listening = null
+        recordings = null
     }
 }
 

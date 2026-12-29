@@ -136,6 +136,7 @@ class Agent(
         muted.value = false
         var quietSince = SystemClock.elapsedRealtime()
         var failures = 0
+        var worked = false // whether it could listen at all since the last command
         var showing = 0L // when the last result came up, to leave it readable
         while (true) {
             if (muted.value) {
@@ -165,15 +166,16 @@ class Agent(
             val said = heard?.trim().orEmpty()
             if (said.length < 2) {
                 val reason = problem
-                if (reason == null) failures = 0 else {
+                if (reason == null) { failures = 0; worked = true } else {
                     note("not listening: $reason")
-                    if (++failures >= 3) { failed(reason); break }
+                    if (++failures >= 3 || !worked && now - quietSince > QUIET_MS - 1000) { failed(reason); break }
                     delay(300)
                 }
                 if (now - quietSince > QUIET_MS - 1000) { _status.value = ""; break }
                 continue
             }
             failures = 0
+            worked = false
             note("heard: '$said'")
             _mode.value = Mode.WORKING
             takeTurn { execute(said); speaker.awaitQuiet() }
@@ -194,8 +196,20 @@ class Agent(
                 _status.value = "Leave this screen first, then try again"
                 return@start
             }
-            if (command.trim().equals("debug screen", ignoreCase = true)) logScreen() else execute(command)
+            when (command.trim().lowercase()) {
+                "debug screen" -> logScreen()
+                "debug hear" -> hearRecordings()
+                else -> execute(command)
+            }
         }
+    }
+
+    /** For testing speech with the microphone off: takes commands from hear1.wav, hear2.wav, … in the app's files folder. */
+    private suspend fun hearRecordings() {
+        val n = speech.hearRecordings()
+        note("listening to $n recordings, not to the microphone")
+        if (n == 0) { _status.value = "There are no recordings to listen to"; return }
+        try { converse() } finally { note("stopped listening") }
     }
 
     /** For fixing wrong taps: writes what the app can read on the screen to the phone's own log. */
